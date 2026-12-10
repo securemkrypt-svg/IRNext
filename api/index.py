@@ -11,6 +11,9 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from google import genai
 from google.genai.errors import APIError
+import csv
+import io
+from fastapi.responses import StreamingResponse
 
 load_dotenv()
 
@@ -116,10 +119,16 @@ async def ensure_db():
         ("CREATE TABLE IF NOT EXISTS ticket_state (incident_id TEXT PRIMARY KEY, incident_number INTEGER, assigned_to TEXT DEFAULT 'T1-Triage-Bin', snow_state TEXT DEFAULT 'New', ai_analysis TEXT, updated_at TEXT)", None),
         ("CREATE TABLE IF NOT EXISTS work_notes (id TEXT PRIMARY KEY, incident_id TEXT NOT NULL, author TEXT NOT NULL, note TEXT NOT NULL, synced_to_sentinel INTEGER DEFAULT 1, created_at TEXT NOT NULL)", None),
         ("CREATE TABLE IF NOT EXISTS ir_lifecycle (incident_id TEXT PRIMARY KEY, ticket_number TEXT, title TEXT, severity TEXT DEFAULT 'Medium', assignee TEXT DEFAULT 'T1-Triage-Bin', current_stage TEXT DEFAULT 'Assignment', created_utc TEXT, assigned_utc TEXT, acknowledged_utc TEXT, contained_utc TEXT, eradicated_utc TEXT, resolved_utc TEXT, sla_minutes INTEGER DEFAULT 60, last_justification TEXT)", None),
+        ("CREATE TABLE IF NOT EXISTS incident_entities (id INTEGER PRIMARY KEY AUTOINCREMENT, incident_id TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, UNIQUE(incident_id, kind, value))", None),
         ("INSERT OR IGNORE INTO analysts (id, name, role, email) VALUES (?, ?, ?, ?)", ["bin", "T1-Triage-Bin", "Unassigned Queue", "soc-queue@mkrypt.local"]),
         ("INSERT OR IGNORE INTO analysts (id, name, role, email) VALUES (?, ?, ?, ?)", ["mohan", "Mohan Krishna", "Senior Threat Detection Engineer", "mohan@mkrypt.local"]),
         ("INSERT OR IGNORE INTO analysts (id, name, role, email) VALUES (?, ?, ?, ?)", ["analyst1", "Tier-1 SOC Analyst", "Incident Responder", "t1-soc@mkrypt.local"]),
     ])
+    for alter_sql in (
+        "ALTER TABLE ticket_state ADD COLUMN snow_state TEXT DEFAULT 'New'",
+        "ALTER TABLE ir_lifecycle ADD COLUMN ai_verdict TEXT",
+        "ALTER TABLE ir_lifecycle ADD COLUMN embedding_json TEXT",
+    ):
     try:
         await turso_exec("ALTER TABLE ticket_state ADD COLUMN snow_state TEXT DEFAULT 'New'")
     except Exception:
@@ -292,7 +301,17 @@ async def get_incident_entities(incident_id: str):
             p = e.get("properties", {})
             val = p.get("address") or p.get("accountName") or p.get("hostName") or p.get("url") or p.get("friendlyName") or e.get("name")
             parsed.append({"kind": e.get("kind", "Entity"), "value": val, "raw": p})
-        return {"entities": parsed}
+            if parsed:
+                await ensure_db()
+                await turso_batch([
+                    (
+                        "INSERT OR IGNORE INTO incident_entities (incident_id, kind, value) VALUES (?, ?, ?)",
+                        [incident_id, e["kind"], str(e["value"])],
+                    )
+                    for e in parsed if e.get("value")
+                ])
+            return {"entities": parsed}
+       return {"entities": parsed}
 
 @app.post("/api/incidents/{incident_id}/assign")
 async def assign_incident_once(incident_id: str, body: AssignRequest):
@@ -651,6 +670,75 @@ async def control_vm_power(vm_name: str, action: str, x_admin_secret: Optional[s
         if resp.status_code not in (200, 202):
             raise HTTPException(status_code=resp.status_code, detail=resp.text)
     return {"vm": vm_name, "action": action, "status": "Accepted"}
+
+@app.get("/api/incidents/export")
+async def export_incident_data(
+    severity: Optional[str] = None,
+    stage: Optional[str] = None,
+    assignee: Optional[str] = None,
+    from_date: Optional[str] = None,   # YYYY-MM-DD
+    to_date: Optional[str] = None,     # YYYY-MM-DD
+    format: str = "csv",               # "csv" or "json"
+):
+    await ensure_db()
+    clauses, params = [], []
+    if severity and severity != "ALL":
+        clauses.append("ir.severity = ?")
+        params.append(severity)
+    if stage and stage != "ALL":
+        clauses.append("ir.current_stage = ?")
+        params.append(stage)
+    if assignee and assignee != "ALL":
+        clauses.append("ir.assignee = ?")
+        params.append(assignee)
+    if from_date:
+        clauses.append("ir.created_utc >= ?")
+        params.append(from_date)
+    if to_date:
+        clauses.append("ir.created_utc <= ?")
+        params.append(f"{to_date}T23:59:59Z")
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    rows = await turso_exec(f"""
+        SELECT
+            ir.incident_id, ir.ticket_number, ir.title, ir.severity,
+            ir.assignee, ir.current_stage, ir.sla_minutes,
+            ir.created_utc, ir.assigned_utc, ir.acknowledged_utc,
+            ir.contained_utc, ir.eradicated_utc, ir.resolved_utc,
+            ir.last_justification AS resolution_justification,
+            ir.ai_verdict,
+            ts.snow_state,
+            (SELECT GROUP_CONCAT(kind || ': ' || value, ' | ')
+             FROM incident_entities ie WHERE ie.incident_id = ir.incident_id) AS entities,
+            (SELECT GROUP_CONCAT('[' || author || ' @ ' || created_at || '] ' || note, ' || ')
+             FROM work_notes wn WHERE wn.incident_id = ir.incident_id) AS case_notes
+        FROM ir_lifecycle ir
+        LEFT JOIN ticket_state ts ON ir.incident_id = ts.incident_id
+        {where_sql}
+        ORDER BY ir.created_utc DESC
+    """, params)
+
+    if format.lower() == "json":
+        return {"count": len(rows), "incidents": rows}
+
+    buf = io.StringIO()
+    fieldnames = [
+        "ticket_number", "incident_id", "title", "severity", "assignee",
+        "current_stage", "snow_state", "sla_minutes", "created_utc",
+        "assigned_utc", "acknowledged_utc", "contained_utc", "eradicated_utc",
+        "resolved_utc", "ai_verdict", "resolution_justification", "entities", "case_notes"
+    ]
+    writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(rows)
+    buf.seek(0)
+
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=mkrypt_soc_export.csv"},
+    )
 
 @app.post("/api/lab/kql-execute")
 async def execute_kql_query(payload: KqlQueryRequest):
