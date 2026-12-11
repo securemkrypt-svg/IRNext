@@ -15,6 +15,7 @@ import csv
 import io
 from fastapi.responses import StreamingResponse
 
+
 load_dotenv()
 
 app = FastAPI(title="MKRYPT SOC Portfolio Engine", version="3.1.0")
@@ -49,6 +50,29 @@ COMPUTE_API_VER = "2024-07-01"
 SLA_BY_SEVERITY = {"High": 15, "Medium": 60, "Low": 240, "Informational": 480}
 
 gemini_client = genai.Client(api_key=GEMINI_KEY) if GEMINI_KEY else None
+
+def _cosine_similarity(v1: list[float], v2: list[float]) -> float:
+    dot = sum(a * b for a, b in zip(v1, v2))
+    norm1 = math.sqrt(sum(a * a for a in v1))
+    norm2 = math.sqrt(sum(b * b for b in v2))
+    return dot / (norm1 * norm2) if norm1 and norm2 else 0.0
+
+async def _get_embedding(text: str, task_type: str = "RETRIEVAL_DOCUMENT") -> Optional[list[float]]:
+    if not gemini_client or not text.strip():
+        return None
+    try:
+        res = await asyncio.to_thread(
+            gemini_client.models.embed_content,
+            model="gemini-embedding-001",
+            contents=text[:4000],
+            config=types.EmbedContentConfig(
+                task_type=task_type,
+                output_dimensionality=768,
+            ),
+        )
+        return list(res.embeddings[0].values) if res.embeddings else None
+    except Exception:
+        return None
 
 # --- 2. Turso HTTP Pipeline Client ---
 _db_initialized = False
@@ -370,6 +394,22 @@ async def transition_ir_stage(incident_id: str, body: StageTransitionRequest):
         ("UPDATE ticket_state SET assigned_to = ?, snow_state = ?, updated_at = ? WHERE incident_id = ?", [body.assignee, "Resolved" if body.target_stage == "Resolution" else "In Progress", now_iso, incident_id]),
         ("INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, created_at) VALUES (?, ?, ?, ?, 1, ?)", [comment_id, incident_id, body.assignee, note_msg, now_iso]),
     ])
+    if body.target_stage == "Resolution":
+        ent_rows = await turso_exec(
+            "SELECT kind, value FROM incident_entities WHERE incident_id = ?",
+            [incident_id],
+        )
+        ent_str = ", ".join(f"{r['kind']}:{r['value']}" for r in ent_rows)
+        doc_text = (
+            f"Title: {body.title or incident_id} | Severity: {body.severity} | "
+            f"Entities: {ent_str or 'None'} | Resolution: {body.justification.strip()}"
+        )
+        vec = await _get_embedding(doc_text, task_type="RETRIEVAL_DOCUMENT")
+        if vec:
+            await turso_exec(
+                "UPDATE ir_lifecycle SET embedding_json = ? WHERE incident_id = ?",
+                [json.dumps(vec), incident_id],
+            )
     return {"status": "Synced to Sentinel", "ir_stage": body.target_stage, "sentinel_status": props["status"]}
 
 @app.post("/api/incidents/{incident_id}/notes")
@@ -466,6 +506,128 @@ async def get_triage_context(incident_id: str):
 
 
 @app.post("/api/incidents/{incident_id}/ai-investigate")
+class StructuredTriage(BaseModel):
+    verdict: Literal["True Positive", "Benign Positive", "False Positive", "Needs Investigation"]
+    confidence: Literal["High", "Medium", "Low"]
+    previous_occurrences_trend: str
+    summary: str
+    mitre_tactics: list[str]
+    containment_steps: list[str]
+    kql_hunt_query: str
+
+@app.post("/api/incidents/{incident_id}/ai-investigate")
+async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
+    await ensure_db()
+    if not gemini_client:
+        raise HTTPException(status_code=500, detail="GEMINI_API_KEY is missing in Vercel environment variables")
+
+    # 1. Exact entity occurrence check in Turso
+    raw_vals = [e.split(": ", 1)[-1].strip() for e in body.entities if e]
+    exact_history = []
+    if raw_vals:
+        placeholders = ",".join("?" for _ in raw_vals[:10])
+        exact_history = await turso_exec(
+            f"""
+            SELECT ie.kind, ie.value, ir.ticket_number, ir.title, ir.current_stage, ir.last_justification
+            FROM incident_entities ie
+            JOIN ir_lifecycle ir ON ie.incident_id = ir.incident_id
+            WHERE ie.value IN ({placeholders}) AND ie.incident_id != ?
+            ORDER BY ir.created_utc DESC LIMIT 5
+            """,
+            raw_vals[:10] + [incident_id],
+        )
+
+    # 2. Semantic RAG search over past resolved incidents
+    query_text = f"Title: {body.title} | Severity: {body.severity} | Entities: {', '.join(body.entities)} | Desc: {body.description}"
+    query_vec = await _get_embedding(query_text, task_type="RETRIEVAL_QUERY")
+    rag_matches = []
+    if query_vec:
+        closed_rows = await turso_exec(
+            "SELECT incident_id, ticket_number, title, severity, last_justification, embedding_json "
+            "FROM ir_lifecycle WHERE embedding_json IS NOT NULL AND incident_id != ?",
+            [incident_id],
+        )
+        scored = []
+        for r in closed_rows:
+            try:
+                sim = _cosine_similarity(query_vec, json.loads(r["embedding_json"]))
+                if sim >= 0.55:
+                    scored.append((sim, r))
+            except Exception:
+                continue
+        scored.sort(key=lambda x: x[0], reverse=True)
+        rag_matches = [
+            {
+                "similarity": round(sim, 3),
+                "ticket_number": r["ticket_number"],
+                "title": r["title"],
+                "resolution": r["last_justification"],
+            }
+            for sim, r in scored[:3]
+        ]
+
+    prompt = (
+        f"You are a Senior SOC Analyst. Triage Sentinel Incident '{body.title}' "
+        f"(Severity: {body.severity}, Description: {body.description}).\n"
+        f"Mapped Entities: {', '.join(body.entities) or 'None'}\n\n"
+        f"Exact Entity History in DB:\n{exact_history or 'None'}\n\n"
+        f"Semantically Similar Past Closed Cases (RAG):\n{rag_matches or 'None'}\n\n"
+        f"Entity-Scoped Logs (Last 24h):\n{body.entity_logs[:20]}\n\n"
+        f"Related Alerts (Last 7d):\n{body.related_alerts[:10]}"
+    )
+
+    structured_obj, last_status, last_error = None, 502, "Unknown Gemini error"
+    for model_name in ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash"):
+        try:
+            ai_resp = await asyncio.wait_for(
+                asyncio.to_thread(
+                    gemini_client.models.generate_content,
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=StructuredTriage,
+                        temperature=0.1,
+                    ),
+                ),
+                timeout=18.0,
+            )
+            if ai_resp and ai_resp.text:
+                structured_obj = StructuredTriage.model_validate_json(ai_resp.text)
+                break
+        except asyncio.TimeoutError:
+            last_status, last_error = 504, f"[{model_name}] Gemini timed out after 18s"
+        except APIError as api_exc:
+            last_status = api_exc.code or 502
+            last_error = f"[{model_name}] {api_exc.message or str(api_exc)}"
+            if last_status in (400, 401, 403, 429):
+                break
+        except Exception as exc:
+            last_status, last_error = 500, f"[{model_name}] {str(exc)}"
+
+    if not structured_obj:
+        raise HTTPException(status_code=last_status, detail=last_error)
+
+    # Format readable markdown for backward compatibility + store verdict
+    analysis_text = (
+        f"**Verdict:** {structured_obj.verdict} ({structured_obj.confidence} Confidence)\n\n"
+        f"**Previous Occurrences & Trend:** {structured_obj.previous_occurrences_trend}\n\n"
+        f"**Summary:** {structured_obj.summary}\n\n"
+        f"**MITRE ATT&CK:** {', '.join(structured_obj.mitre_tactics) or 'N/A'}\n\n"
+        f"**Containment Steps:**\n" + "\n".join(f"- {s}" for s in structured_obj.containment_steps) +
+        f"\n\n**KQL Hunt Query:**\n```kql\n{structured_obj.kql_hunt_query}\n```"
+    )
+    now_iso = datetime.now(timezone.utc).isoformat()
+    await turso_batch([
+        ("UPDATE ticket_state SET ai_analysis = ?, updated_at = ? WHERE incident_id = ?", [analysis_text, now_iso, incident_id]),
+        ("UPDATE ir_lifecycle SET ai_verdict = ? WHERE incident_id = ?", [structured_obj.verdict, incident_id]),
+    ])
+    return {
+        "incident_id": incident_id,
+        "ai_analysis": analysis_text,
+        "structured_triage": structured_obj.model_dump(),
+        "rag_matches": rag_matches,
+    }
 async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
     await ensure_db()
     if not gemini_client:
@@ -639,6 +801,8 @@ async def export_incident_data(
         media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=mkrypt_soc_export.csv"},
     )
+
+
 
 @app.post("/api/lab/kql-execute")
 async def execute_kql_query(payload: KqlQueryRequest):
