@@ -77,6 +77,78 @@ async def _get_embedding(text: str, task_type: str = "RETRIEVAL_DOCUMENT") -> Op
     except Exception:
         return None
 
+async def _fetch_previous_occurrences(
+    incident_id: str,
+    title: str,
+    severity: str = "Medium",
+    description: str = "",
+    entities: list[str] = None,
+) -> dict:
+    await ensure_db()
+    entities = entities or []
+    raw_vals = [e.split(": ", 1)[-1].strip() for e in entities if e]
+
+    if not raw_vals:
+        ent_rows = await turso_exec(
+            "SELECT kind, value FROM incident_entities WHERE incident_id = ?",
+            [incident_id],
+        )
+        raw_vals = [r["value"] for r in ent_rows if r.get("value")]
+        entities = [f"{r['kind']}: {r['value']}" for r in ent_rows if r.get("value")]
+
+    exact_history = []
+    if raw_vals:
+        placeholders = ",".join("?" for _ in raw_vals[:10])
+        exact_history = await turso_exec(
+            f"""
+            SELECT ie.kind, ie.value, ir.incident_id, ir.ticket_number, ir.title,
+                   ir.severity, ir.current_stage, ir.ai_verdict, ir.last_justification, ir.created_utc
+            FROM incident_entities ie
+            JOIN ir_lifecycle ir ON ie.incident_id = ir.incident_id
+            WHERE ie.value IN ({placeholders}) AND ie.incident_id != ?
+            ORDER BY ir.created_utc DESC LIMIT 8
+            """,
+            raw_vals[:10] + [incident_id],
+        )
+
+    query_text = f"Title: {title} | Severity: {severity} | Entities: {', '.join(entities)} | Desc: {description}"
+    query_vec = await _get_embedding(query_text, task_type="RETRIEVAL_QUERY")
+    rag_matches = []
+    if query_vec:
+        closed_rows = await turso_exec(
+            "SELECT incident_id, ticket_number, title, severity, ai_verdict, last_justification, embedding_json, resolved_utc "
+            "FROM ir_lifecycle WHERE embedding_json IS NOT NULL AND incident_id != ?",
+            [incident_id],
+        )
+        scored = []
+        for r in closed_rows:
+            try:
+                sim = _cosine_similarity(query_vec, json.loads(r["embedding_json"]))
+                if sim >= 0.55:
+                    scored.append((sim, r))
+            except Exception:
+                continue
+        scored.sort(key=lambda x: x[0], reverse=True)
+        rag_matches = [
+            {
+                "similarity": round(sim, 3),
+                "incident_id": r["incident_id"],
+                "ticket_number": r["ticket_number"],
+                "title": r["title"],
+                "severity": r["severity"],
+                "ai_verdict": r["ai_verdict"],
+                "resolution": r["last_justification"],
+                "resolved_utc": r["resolved_utc"],
+            }
+            for sim, r in scored[:5]
+        ]
+
+    return {
+        "incident_id": incident_id,
+        "exact_entity_matches": exact_history,
+        "rag_similar_cases": rag_matches,
+    }
+
 # --- 2. Turso HTTP Pipeline Client ---
 _db_initialized = False
 
@@ -431,6 +503,22 @@ async def add_bidirectional_work_note(incident_id: str, body: WorkNoteRequest):
     await turso_exec("INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, created_at) VALUES (?, ?, ?, ?, 1, ?)", [comment_id, incident_id, body.author, body.note, now_iso])
     return {"status": "Synced to Sentinel", "comment_id": comment_id}
 
+class PreviousOccurrencesRequest(BaseModel):
+    title: str = ""
+    severity: str = "Medium"
+    description: str = ""
+    entities: list[str] = []
+
+@app.post("/api/incidents/{incident_id}/previous-occurrences")
+async def get_previous_occurrences(incident_id: str, body: PreviousOccurrencesRequest):
+    return await _fetch_previous_occurrences(
+        incident_id=incident_id,
+        title=body.title,
+        severity=body.severity,
+        description=body.description,
+        entities=body.entities,
+    )
+
 class AiInvestigateRequest(BaseModel):
     title: str
     severity: str = "Medium"
@@ -438,6 +526,7 @@ class AiInvestigateRequest(BaseModel):
     entities: list[str] = []
     entity_logs: list[dict] = []
     related_alerts: list[dict] = []
+    previous_occurrences: Optional[dict] = None
 
 
 @app.post("/api/incidents/{incident_id}/triage-context")
@@ -523,50 +612,19 @@ async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
     if not gemini_client:
         raise HTTPException(status_code=500, detail="GEMINI_API_KEY is missing in Vercel environment variables")
 
-    # 1. Exact entity occurrence check in Turso
-    raw_vals = [e.split(": ", 1)[-1].strip() for e in body.entities if e]
-    exact_history = []
-    if raw_vals:
-        placeholders = ",".join("?" for _ in raw_vals[:10])
-        exact_history = await turso_exec(
-            f"""
-            SELECT ie.kind, ie.value, ir.ticket_number, ir.title, ir.current_stage, ir.last_justification
-            FROM incident_entities ie
-            JOIN ir_lifecycle ir ON ie.incident_id = ir.incident_id
-            WHERE ie.value IN ({placeholders}) AND ie.incident_id != ?
-            ORDER BY ir.created_utc DESC LIMIT 5
-            """,
-            raw_vals[:10] + [incident_id],
+    if body.previous_occurrences:
+        exact_history = body.previous_occurrences.get("exact_entity_matches", [])
+        rag_matches = body.previous_occurrences.get("rag_similar_cases", [])
+    else:
+        prev = await _fetch_previous_occurrences(
+            incident_id=incident_id,
+            title=body.title,
+            severity=body.severity,
+            description=body.description,
+            entities=body.entities,
         )
-
-    # 2. Semantic RAG search over past resolved incidents
-    query_text = f"Title: {body.title} | Severity: {body.severity} | Entities: {', '.join(body.entities)} | Desc: {body.description}"
-    query_vec = await _get_embedding(query_text, task_type="RETRIEVAL_QUERY")
-    rag_matches = []
-    if query_vec:
-        closed_rows = await turso_exec(
-            "SELECT incident_id, ticket_number, title, severity, last_justification, embedding_json "
-            "FROM ir_lifecycle WHERE embedding_json IS NOT NULL AND incident_id != ?",
-            [incident_id],
-        )
-        scored = []
-        for r in closed_rows:
-            try:
-                sim = _cosine_similarity(query_vec, json.loads(r["embedding_json"]))
-                if sim >= 0.55:
-                    scored.append((sim, r))
-            except Exception:
-                continue
-        scored.sort(key=lambda x: x[0], reverse=True)
-        rag_matches = [
-            {
-                "similarity": round(sim, 3),
-                "ticket_number": r["ticket_number"],
-                "title": r["title"],
-                "resolution": r["last_justification"],
-            }
-            for sim, r in scored[:3]
-        ]
+        exact_history = prev["exact_entity_matches"]
+        rag_matches = prev["rag_similar_cases"]
 
     prompt = (
         f"You are a Senior SOC Analyst. Triage Sentinel Incident '{body.title}' "
@@ -574,11 +632,11 @@ async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
         f"Mapped Entities: {', '.join(body.entities) or 'None'}\n\n"
         f"Exact Entity History in DB:\n{exact_history or 'None'}\n\n"
         f"Semantically Similar Past Closed Cases (RAG):\n{rag_matches or 'None'}\n\n"
-        f"Entity-Scoped Logs (Last 24h):\n{body.entity_logs[:20]}\n\n"
-        f"Related Alerts (Last 7d):\n{body.related_alerts[:10]}"
+        f"Entity-Scoped Logs (Last 24h):\n{body.entity_logs[:10]}\n\n"
+        f"Related Alerts (Last 7d):\n{body.related_alerts[:5]}"
     )
 
-    structured_obj, last_status, last_error = None, 502, "Unknown Gemini error"
+    structured_obj, last_status, errors = None, 502, []
     for model_name in ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash"):
         try:
             ai_resp = await asyncio.wait_for(
@@ -590,23 +648,27 @@ async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
                         response_mime_type="application/json",
                         response_schema=StructuredTriage,
                         temperature=0.1,
+                        max_output_tokens=1024,
                     ),
                 ),
-                timeout=18.0,
+                timeout=15.0,
             )
             if ai_resp and ai_resp.text:
                 structured_obj = StructuredTriage.model_validate_json(ai_resp.text)
                 break
         except asyncio.TimeoutError:
-            last_status, last_error = 504, f"[{model_name}] Gemini timed out after 18s"
+            last_status = 504
+            errors.append(f"[{model_name}] Timed out after 15s")
         except APIError as api_exc:
             last_status = api_exc.code or 502
-            last_error = f"[{model_name}] {api_exc.message or str(api_exc)}"
+            errors.append(f"[{model_name}] {api_exc.message or str(api_exc)}")
             if last_status in (400, 401, 403, 429):
                 break
         except Exception as exc:
-            last_status, last_error = 500, f"[{model_name}] {str(exc)}"
+            last_status = 500
+            errors.append(f"[{model_name}] {str(exc)}")
 
+    last_error = " | ".join(errors) or "Unknown Gemini error"
     if not structured_obj:
         raise HTTPException(status_code=last_status, detail=last_error)
 
