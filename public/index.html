@@ -257,7 +257,7 @@
     const SPINNER_SVG = `<svg class="animate-spin inline-block h-3.5 w-3.5 mr-1.5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg>`;
 
     let incidentsCache = [], analystsCache = [], selectedIncidentId = null, pendingStage = null;
-    let aiLoadingIncidentId = null, aiLoadingStep = "", aiPanelOpen = true, aiErrorByIncident = {};
+    let aiLoadingIncidentId = null, aiLoadingStep = "", aiPanelOpen = true, aiErrorByIncident = {}, prevOccByIncident = {}, structuredTriageByIncident = {};
 
     document.getElementById("frame-linux").src = LINUX_TTYD_URL; document.getElementById("link-linux").href = LINUX_TTYD_URL;
     document.getElementById("frame-win").src = WIN_NOVNC_URL; document.getElementById("link-win").href = WIN_NOVNC_URL;
@@ -370,6 +370,7 @@
       renderIncidentList();
       renderIncidentDetail(incId);
       loadEntities(incId);
+      loadPreviousOccurrences(incId);
     }
 
     function renderIncidentDetail(incId) {
@@ -452,11 +453,25 @@
           </div>
         </div>
 
-        <!-- Collapsible Gemini AI Triage Dropdown with Inline HTTP Error Badge -->
+        <!-- Previous Occurrences & RAG History (Initiated Before AI Verdict) -->
+        <div class="bg-slate-950/90 border border-amber-500/30 rounded-xl p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="text-xs font-cyber font-semibold text-amber-300 uppercase tracking-wider">⟲ Previous Occurrences & RAG History</span>
+              <span id="prev-occ-badge" class="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-400">Scanning...</span>
+            </div>
+            <button type="button" onclick="loadPreviousOccurrences('${incId}', true)" class="text-[11px] font-mono text-amber-300 hover:text-amber-200">↻ Re-scan History</button>
+          </div>
+          <div id="prev-occ-body" class="text-xs text-slate-300">
+            ${renderPreviousOccurrencesHtml(prevOccByIncident[incId])}
+          </div>
+        </div>
+
+        <!-- Modern IR Report: Gemini AI Triage & Verdict -->
         <div class="bg-slate-950/90 border ${aiErr ? "border-rose-500/50" : "border-indigo-500/30"} rounded-xl overflow-hidden">
           <button type="button" onclick="toggleAiPanel()" class="w-full px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-slate-900/60 transition">
             <div class="flex flex-wrap items-center gap-2.5">
-              <span class="text-xs font-cyber font-semibold text-indigo-300 uppercase tracking-wider">✦ Gemini AI Triage & KQL Hunt Queries</span>
+              <span class="text-xs font-cyber font-semibold text-indigo-300 uppercase tracking-wider">✦ Incident Response AI Report</span>
               ${aiErr ? `
                 <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md font-mono text-[11px] bg-rose-950/90 border border-rose-500/50 text-rose-200">
                   <strong class="text-rose-400">HTTP ${escapeHtml(aiErr.code)}</strong>
@@ -466,14 +481,16 @@
             </div>
             <span id="ai-chevron" class="text-slate-400 text-xs font-mono">${aiPanelOpen ? "▲ Hide" : "▼ Expand"}</span>
           </button>
-          <div id="ai-panel-body" class="${aiPanelOpen ? "" : "hidden"} px-4 pb-4 pt-2 border-t border-slate-800/70">
-            <pre id="ai-triage-box" class="text-xs text-slate-300 whitespace-pre-wrap font-sans leading-relaxed">${
-              isAiLoading
-                ? `<span class="text-cyan-400 animate-pulse font-mono">⚡ ${escapeHtml(aiLoadingStep || "Running two-step AI Triage...")}</span>`
-                : aiErr
-                  ? `<span class="text-rose-300 font-mono">[HTTP ${escapeHtml(aiErr.code)}] ${escapeHtml(aiErr.message)}</span>`
-                  : escapeHtml(inc.ai_analysis || "Click '✦ AI Triage' above to correlate logs and generate containment steps.")
-            }</pre>
+          <div id="ai-panel-body" class="${aiPanelOpen ? "" : "hidden"} px-4 pb-4 pt-3 border-t border-slate-800/70">
+            <div id="ai-triage-box">
+              ${
+                isAiLoading
+                  ? `<div class="p-3 rounded-lg bg-slate-900/80 border border-cyan-500/30 text-cyan-400 animate-pulse font-mono text-xs">⚡ ${escapeHtml(aiLoadingStep || "Running two-step AI Triage...")}</div>`
+                  : aiErr
+                    ? `<div class="p-3 rounded-lg bg-rose-950/60 border border-rose-500/40 text-rose-300 font-mono text-xs">[HTTP ${escapeHtml(aiErr.code)}] ${escapeHtml(aiErr.message)}</div>`
+                    : renderIrReportHtml(structuredTriageByIncident[incId], inc.ai_analysis)
+              }
+            </div>
           </div>
         </div>
 
@@ -515,6 +532,174 @@
           </div>
         </div>
       `;
+    }
+
+    function renderPreviousOccurrencesHtml(data) {
+      if (!data) {
+        return `<div class="text-xs font-mono text-slate-400 animate-pulse">Checking Turso DB entities & RAG embeddings...</div>`;
+      }
+      const exact = data.exact_entity_matches || [];
+      const rag = data.rag_similar_cases || [];
+      if (!exact.length && !rag.length) {
+        return `<div class="text-xs font-mono text-slate-500">No prior matching entities or semantically similar closed incidents found.</div>`;
+      }
+      const exactHtml = exact.length ? `
+        <div class="space-y-1.5">
+          <div class="text-[11px] font-mono text-cyan-400 uppercase">Exact Entity Matches (${exact.length})</div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+            ${exact.map(m => `
+              <div class="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 text-[11px] space-y-1">
+                <div class="flex items-center justify-between">
+                  <span class="font-mono font-bold text-cyan-300">${escapeHtml(m.ticket_number || m.incident_id?.slice(0,8))}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[10px]">${escapeHtml(m.ai_verdict || m.current_stage || "Tracked")}</span>
+                </div>
+                <div class="text-white font-medium truncate">${escapeHtml(m.title)}</div>
+                <div class="text-slate-400 font-mono text-[10px]">${escapeHtml(m.kind)}: <span class="text-amber-300">${escapeHtml(m.value)}</span></div>
+                ${m.last_justification ? `<div class="text-slate-400 italic truncate">"${escapeHtml(m.last_justification)}"</div>` : ""}
+              </div>
+            `).join("")}
+          </div>
+        </div>` : "";
+
+      const ragHtml = rag.length ? `
+        <div class="space-y-1.5 pt-2">
+          <div class="text-[11px] font-mono text-indigo-400 uppercase">Semantically Similar Closed Cases (RAG: ${rag.length})</div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+            ${rag.map(r => `
+              <div class="p-2.5 rounded-lg bg-slate-900/90 border border-indigo-500/30 text-[11px] space-y-1">
+                <div class="flex items-center justify-between">
+                  <span class="font-mono font-bold text-indigo-300">${escapeHtml(r.ticket_number || r.incident_id?.slice(0,8))}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-indigo-950 text-indigo-300 border border-indigo-500/40 font-mono text-[10px]">${Math.round((r.similarity || 0) * 100)}% Match</span>
+                </div>
+                <div class="text-white font-medium truncate">${escapeHtml(r.title)}</div>
+                <div class="text-slate-400 text-[10px]">Verdict: <span class="text-slate-200">${escapeHtml(r.ai_verdict || "Closed")}</span></div>
+                ${r.resolution ? `<div class="text-slate-300 line-clamp-2">"${escapeHtml(r.resolution)}"</div>` : ""}
+              </div>
+            `).join("")}
+          </div>
+        </div>` : "";
+
+      return `<div class="space-y-2">${exactHtml}${ragHtml}</div>`;
+    }
+
+    async function loadPreviousOccurrences(incId, forceRefresh = false) {
+      if (!forceRefresh && prevOccByIncident[incId]) {
+        const bodyEl = document.getElementById("prev-occ-body");
+        const badgeEl = document.getElementById("prev-occ-badge");
+        if (bodyEl) bodyEl.innerHTML = renderPreviousOccurrencesHtml(prevOccByIncident[incId]);
+        if (badgeEl) {
+          const total = (prevOccByIncident[incId].exact_entity_matches?.length || 0) + (prevOccByIncident[incId].rag_similar_cases?.length || 0);
+          badgeEl.textContent = `${total} prior match${total === 1 ? "" : "es"}`;
+        }
+        return;
+      }
+      const inc = incidentsCache.find(i => i.incident_id === incId);
+      if (!inc) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/incidents/${incId}/previous-occurrences`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title: inc.title || "", severity: inc.severity || "Medium", description: inc.description || "", entities: [] }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          prevOccByIncident[incId] = data;
+          if (selectedIncidentId === incId) {
+            const bodyEl = document.getElementById("prev-occ-body");
+            const badgeEl = document.getElementById("prev-occ-badge");
+            if (bodyEl) bodyEl.innerHTML = renderPreviousOccurrencesHtml(data);
+            if (badgeEl) {
+              const total = (data.exact_entity_matches?.length || 0) + (data.rag_similar_cases?.length || 0);
+              badgeEl.textContent = `${total} prior match${total === 1 ? "" : "es"}`;
+            }
+          }
+        }
+      } catch {}
+    }
+
+    function renderIrReportHtml(structured, rawMarkdown) {
+      if (!structured && !rawMarkdown) {
+        return `<div class="text-xs font-mono text-slate-400">Click '✦ AI Triage' above to correlate logs, previous occurrences, and generate an IR report.</div>`;
+      }
+      if (!structured && rawMarkdown) {
+        return `<div class="p-3 rounded-lg bg-slate-900/80 border border-slate-800 text-xs text-slate-200 whitespace-pre-wrap leading-relaxed">${escapeHtml(rawMarkdown)}</div>`;
+      }
+      const v = structured.verdict || "Needs Investigation";
+      const vCls = v === "True Positive" ? "bg-rose-950/90 border-rose-500/60 text-rose-300"
+        : v === "Benign Positive" ? "bg-amber-950/90 border-amber-500/60 text-amber-300"
+        : v === "False Positive" ? "bg-emerald-950/90 border-emerald-500/60 text-emerald-300"
+        : "bg-cyan-950/90 border-cyan-500/60 text-cyan-300";
+
+      const tacticsHtml = (structured.mitre_tactics || []).length
+        ? structured.mitre_tactics.map(t => `<span class="px-2 py-0.5 rounded bg-indigo-950/80 border border-indigo-500/40 text-indigo-200 font-mono text-[11px]">${escapeHtml(t)}</span>`).join("")
+        : `<span class="text-slate-500 font-mono text-xs">None mapped</span>`;
+
+      const stepsHtml = (structured.containment_steps || []).map((s, i) => `
+        <li class="flex items-start gap-2.5 text-xs text-slate-200">
+          <span class="shrink-0 w-5 h-5 rounded-full bg-cyan-950 border border-cyan-500/40 text-cyan-300 font-mono text-[10px] flex items-center justify-center mt-0.5">${i + 1}</span>
+          <span class="leading-relaxed">${escapeHtml(s)}</span>
+        </li>`).join("");
+
+      const kqlEsc = escapeHtml(structured.kql_hunt_query || "");
+
+      return `
+        <div class="space-y-4">
+          <!-- Verdict Banner -->
+          <div class="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-900/90 border border-slate-800">
+            <div class="flex items-center gap-2.5">
+              <span class="px-3 py-1 rounded-lg border font-cyber font-bold text-xs ${vCls}">${escapeHtml(v)}</span>
+              <span class="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 font-mono text-[11px] text-slate-300">${escapeHtml(structured.confidence || "Medium")} Confidence</span>
+            </div>
+            <span class="text-[11px] font-mono text-slate-400">IR Triage Report</span>
+          </div>
+
+          <!-- Summary & Previous Occurrences Trend -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div class="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-1.5">
+              <div class="text-[11px] font-cyber font-semibold uppercase tracking-wider text-cyan-400">Executive Summary</div>
+              <p class="text-xs text-slate-200 leading-relaxed">${escapeHtml(structured.summary)}</p>
+            </div>
+            <div class="p-3.5 rounded-xl bg-slate-900/70 border border-amber-500/20 space-y-1.5">
+              <div class="text-[11px] font-cyber font-semibold uppercase tracking-wider text-amber-400">Previous Occurrences & Trend</div>
+              <p class="text-xs text-slate-200 leading-relaxed">${escapeHtml(structured.previous_occurrences_trend)}</p>
+            </div>
+          </div>
+
+          <!-- MITRE ATT&CK -->
+          <div class="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
+            <div class="text-[11px] font-cyber font-semibold uppercase tracking-wider text-indigo-400">MITRE ATT&CK Tactics</div>
+            <div class="flex flex-wrap gap-1.5">${tacticsHtml}</div>
+          </div>
+
+          <!-- Containment & Eradication Playbook -->
+          <div class="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2.5">
+            <div class="text-[11px] font-cyber font-semibold uppercase tracking-wider text-emerald-400">Containment & Eradication Playbook</div>
+            <ul class="space-y-2">${stepsHtml}</ul>
+          </div>
+
+          <!-- Targeted KQL Hunt Query -->
+          <div class="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] font-cyber font-semibold uppercase tracking-wider text-cyan-400">Targeted KQL Hunt Query</span>
+              <div class="flex gap-2">
+                <button type="button" onclick="copyKqlReport(this)" data-kql="${kqlEsc}" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-mono text-slate-200">Copy KQL</button>
+                <button type="button" onclick="runKqlFromReport(this)" data-kql="${kqlEsc}" class="px-2.5 py-1 rounded bg-cyan-600 hover:bg-cyan-500 text-[10px] font-mono text-white">Run in Sandbox ↗</button>
+              </div>
+            </div>
+            <pre class="p-3 rounded-lg bg-black/80 border border-slate-800 text-[11px] font-mono text-cyan-300 overflow-x-auto">${kqlEsc}</pre>
+          </div>
+        </div>
+      `;
+    }
+
+    function copyKqlReport(btn) {
+      navigator.clipboard.writeText(btn.dataset.kql || "");
+      showToast("KQL copied to clipboard", "success");
+    }
+
+    function runKqlFromReport(btn) {
+      document.getElementById("kql-input").value = btn.dataset.kql || "";
+      switchTab("kql");
     }
 
     function toggleAiPanel() {
@@ -612,7 +797,8 @@
           boxEl.innerHTML = `<span class="text-cyan-400 animate-pulse font-mono">⚡ ${escapeHtml(aiLoadingStep)}</span>`;
         }
 
-        // STEP 2: Send KQL Context to Gemini AI for Investigation
+        // STEP 2: Send KQL Context + Pre-fetched Previous Occurrences to Gemini AI
+        ctxData.previous_occurrences = prevOccByIncident[incId] || null;
         const aiRes = await fetch(`${API_BASE}/api/incidents/${incId}/ai-investigate`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -625,6 +811,9 @@
         const inc = incidentsCache.find(i => i.incident_id === incId);
         if (aiRes.ok && inc) {
           inc.ai_analysis = aiData.ai_analysis;
+          if (aiData.structured_triage) {
+            structuredTriageByIncident[incId] = aiData.structured_triage;
+          }
           delete aiErrorByIncident[incId];
           showToast("Gemini AI Triage complete", "success");
         } else {
