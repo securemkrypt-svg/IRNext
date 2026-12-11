@@ -8,6 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
   <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.6.3/dist/chart.umd.min.js"></script>
   <script>
     tailwind.config = {
       theme: {
@@ -105,6 +106,67 @@
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-4"><div class="text-xs font-mono text-slate-400 uppercase">MTTR</div><div id="kpi-mttr" class="text-2xl font-cyber font-bold text-emerald-400 mt-1">-- min</div></div>
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-4"><div class="text-xs font-mono text-slate-400 uppercase">SLA Compliance</div><div id="kpi-sla" class="text-2xl font-cyber font-bold text-indigo-400 mt-1">100%</div><div id="kpi-sla-sub" class="text-[11px] font-mono text-slate-500 mt-1">0 breaches</div></div>
     </div>
+    <!-- Filter & Export Bar -->
+    <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-wrap items-end gap-3">
+      <div>
+        <label class="block text-[11px] font-mono text-slate-400 mb-1">Severity</label>
+        <select id="exp-severity" class="bg-slate-950 border border-slate-700 text-slate-200 text-xs font-mono rounded-lg px-3 py-2 outline-none focus:border-cyan-500">
+          <option value="ALL">All Severities</option>
+          <option value="High">High</option>
+          <option value="Medium">Medium</option>
+          <option value="Low">Low</option>
+          <option value="Informational">Informational</option>
+        </select>
+      </div>
+      <div>
+        <label class="block text-[11px] font-mono text-slate-400 mb-1">IR Stage</label>
+        <select id="exp-stage" class="bg-slate-950 border border-slate-700 text-slate-200 text-xs font-mono rounded-lg px-3 py-2 outline-none focus:border-cyan-500">
+          <option value="ALL">All Stages</option>
+          <option value="Assignment">Assignment</option>
+          <option value="Acknowledgement">Acknowledgement</option>
+          <option value="Containment">Containment</option>
+          <option value="Eradication">Eradication</option>
+          <option value="Resolution">Resolution</option>
+        </select>
+      </div>
+      <div>
+        <label class="block text-[11px] font-mono text-slate-400 mb-1">Assignee</label>
+        <input id="exp-assignee" type="text" placeholder="ALL or Analyst Name" class="bg-slate-950 border border-slate-700 text-slate-200 text-xs font-mono rounded-lg px-3 py-2 w-44 outline-none focus:border-cyan-500" />
+      </div>
+      <div>
+        <label class="block text-[11px] font-mono text-slate-400 mb-1">From Date</label>
+        <input id="exp-from" type="date" class="bg-slate-950 border border-slate-700 text-slate-200 text-xs font-mono rounded-lg px-3 py-2 outline-none focus:border-cyan-500" />
+      </div>
+      <div>
+        <label class="block text-[11px] font-mono text-slate-400 mb-1">To Date</label>
+        <input id="exp-to" type="date" class="bg-slate-950 border border-slate-700 text-slate-200 text-xs font-mono rounded-lg px-3 py-2 outline-none focus:border-cyan-500" />
+      </div>
+      <div class="flex gap-2 ml-auto">
+        <button type="button" onclick="downloadExport('csv')" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-4 py-2 rounded-lg transition">
+          ↓ Download CSV
+        </button>
+        <button type="button" onclick="downloadExport('json')" class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-4 py-2 rounded-lg transition">
+          ↓ Download JSON
+        </button>
+      </div>
+    </div>
+
+    <!-- Modern Infographics Grid -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
+        <h4 class="text-xs font-cyber font-semibold uppercase tracking-wider text-slate-400 mb-3">SLA Compliance</h4>
+        <div class="h-48"><canvas id="chart-sla"></canvas></div>
+      </div>
+      <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
+        <h4 class="text-xs font-cyber font-semibold uppercase tracking-wider text-slate-400 mb-3">Stage-Wise Latency (Mins)</h4>
+        <div class="h-48"><canvas id="chart-latency"></canvas></div>
+      </div>
+      <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
+        <h4 class="text-xs font-cyber font-semibold uppercase tracking-wider text-slate-400 mb-3">Severity Breakdown</h4>
+        <div class="h-48"><canvas id="chart-severity"></canvas></div>
+      </div>
+    </div>
+
     <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto">
       <table class="w-full text-left text-xs font-mono">
         <thead class="text-slate-400 border-b border-slate-800">
@@ -583,10 +645,102 @@
       }
     }
 
+    let slaChartInstance = null, latencyChartInstance = null, severityChartInstance = null;
+
+    function renderMetricsCharts(data) {
+      if (typeof Chart === "undefined") return;
+      const commonOpts = {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { labels: { color: "#cbd5e1", font: { size: 11 } } } },
+      };
+
+      if (slaChartInstance) slaChartInstance.destroy();
+      slaChartInstance = new Chart(document.getElementById("chart-sla"), {
+        type: "doughnut",
+        data: {
+          labels: ["Within SLA", "Breached"],
+          datasets: [{
+            data: [data.sla_met || 0, data.sla_breached || 0],
+            backgroundColor: ["#10b981", "#ef4444"],
+            borderWidth: 0,
+          }],
+        },
+        options: { ...commonOpts, cutout: "68%" },
+      });
+
+      if (latencyChartInstance) latencyChartInstance.destroy();
+      latencyChartInstance = new Chart(document.getElementById("chart-latency"), {
+        type: "bar",
+        data: {
+          labels: ["MTTA (Ack)", "MTTI (Contain)", "MTTR (Resolve)"],
+          datasets: [{
+            label: "Avg Minutes",
+            data: [data.mtta_mins || 0, data.mtti_mins || 0, data.mttr_mins || 0],
+            backgroundColor: ["#38bdf8", "#818cf8", "#34d399"],
+            borderRadius: 6,
+          }],
+        },
+        options: {
+          ...commonOpts,
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { ticks: { color: "#94a3b8" }, grid: { display: false } },
+            y: { ticks: { color: "#94a3b8" }, grid: { color: "#1e293b" } },
+          },
+        },
+      });
+
+      const sevCounts = { High: 0, Medium: 0, Low: 0, Informational: 0 };
+      (data.ledger || []).forEach(r => {
+        if (sevCounts[r.severity] !== undefined) sevCounts[r.severity]++;
+      });
+      if (severityChartInstance) severityChartInstance.destroy();
+      severityChartInstance = new Chart(document.getElementById("chart-severity"), {
+        type: "bar",
+        data: {
+          labels: Object.keys(sevCounts),
+          datasets: [{
+            label: "Incidents",
+            data: Object.values(sevCounts),
+            backgroundColor: ["#ef4444", "#f59e0b", "#3b82f6", "#64748b"],
+            borderRadius: 6,
+          }],
+        },
+        options: {
+          ...commonOpts,
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { ticks: { color: "#94a3b8" }, grid: { display: false } },
+            y: { ticks: { color: "#94a3b8", stepSize: 1 }, grid: { color: "#1e293b" } },
+          },
+        },
+      });
+    }
+
+    function downloadExport(format) {
+      const params = new URLSearchParams();
+      const sev = document.getElementById("exp-severity").value;
+      const stage = document.getElementById("exp-stage").value;
+      const assignee = document.getElementById("exp-assignee").value.trim();
+      const fromDate = document.getElementById("exp-from").value;
+      const toDate = document.getElementById("exp-to").value;
+
+      if (sev && sev !== "ALL") params.set("severity", sev);
+      if (stage && stage !== "ALL") params.set("stage", stage);
+      if (assignee && assignee.toUpperCase() !== "ALL") params.set("assignee", assignee);
+      if (fromDate) params.set("from_date", fromDate);
+      if (toDate) params.set("to_date", toDate);
+      params.set("format", format);
+
+      window.location.href = `${API_BASE}/api/incidents/export?${params.toString()}`;
+    }
+
     async function loadMetrics() {
       const m = await (await fetch(`${API_BASE}/api/metrics`)).json();
       document.getElementById("kpi-mtta").textContent = `${m.mtta_mins} min`; document.getElementById("kpi-mtti").textContent = `${m.mtti_mins} min`; document.getElementById("kpi-mttr").textContent = `${m.mttr_mins} min`; document.getElementById("kpi-sla").textContent = `${m.sla_compliance_pct}%`; document.getElementById("kpi-sla-sub").textContent = `${m.sla_breached} breaches / ${m.total_tracked} tracked`;
       document.getElementById("metrics-ledger").innerHTML = (m.ledger || []).map(r => `<tr><td class="py-2 pr-3 text-white">${escapeHtml(r.ticket_number)}</td><td class="py-2 pr-3">${escapeHtml(r.severity)}</td><td class="py-2 pr-3">${escapeHtml(r.assignee)}</td><td class="py-2 pr-3 text-cyan-300">${escapeHtml(r.stage)}</td><td class="py-2 pr-3">${r.ack_mins ?? "--"}</td><td class="py-2 pr-3">${r.contain_mins ?? "--"}</td><td class="py-2 pr-3">${r.resolve_mins ?? "--"}</td><td class="py-2 font-semibold ${r.sla_status === "BREACHED" ? "text-rose-400" : "text-emerald-400"}">${r.sla_status}</td></tr>`).join("") || `<tr><td colspan="8" class="py-4 text-center text-slate-500">No tracked incidents yet.</td></tr>`;
+      renderMetricsCharts(m);
     }
 
     async function loadTopology() {
