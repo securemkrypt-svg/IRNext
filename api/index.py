@@ -3,13 +3,16 @@ import time
 import uuid
 import asyncio
 from datetime import datetime, timezone
-from typing import Optional
+import json
+import math
+from typing import Optional, Literal
 import httpx
 from fastapi import FastAPI, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from dotenv import load_dotenv
 from google import genai
+from google.genai import types
 from google.genai.errors import APIError
 import csv
 import io
@@ -505,7 +508,6 @@ async def get_triage_context(incident_id: str):
     }
 
 
-@app.post("/api/incidents/{incident_id}/ai-investigate")
 class StructuredTriage(BaseModel):
     verdict: Literal["True Positive", "Benign Positive", "False Positive", "Needs Investigation"]
     confidence: Literal["High", "Medium", "Low"]
@@ -628,61 +630,6 @@ async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
         "structured_triage": structured_obj.model_dump(),
         "rag_matches": rag_matches,
     }
-async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
-    await ensure_db()
-    if not gemini_client:
-        raise HTTPException(status_code=500, detail="GEMINI_API_KEY is missing in Vercel environment variables")
-
-    prompt = (
-        f"You are a Senior SOC Analyst. Triage Sentinel Incident '{body.title}' "
-        f"(Severity: {body.severity}, Description: {body.description}).\n"
-        f"Mapped Entities: {', '.join(body.entities) or 'None'}\n\n"
-        f"Provide concise sections:\n"
-        f"1. Verdict & Confidence\n"
-        f"2. Entity-Specific Log Findings (cite exact timestamps, IPs, accounts, hosts)\n"
-        f"3. MITRE ATT&CK Mapping\n"
-        f"4. Containment & Eradication Steps\n"
-        f"5. Targeted KQL Hunt Query\n\n"
-        f"Entity-Scoped Logs (Last 24h):\n{body.entity_logs[:20]}\n\n"
-        f"Related Alerts for These Entities (Last 7d):\n{body.related_alerts[:10]}"
-    )
-
-    analysis_text, last_status, last_error = None, 502, "Unknown Gemini error"
-    # Prioritize low-latency models first so serverless execution stays well under 10s
-    for model_name in ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash"):
-        try:
-            ai_resp = await asyncio.wait_for(
-                asyncio.to_thread(
-                    gemini_client.models.generate_content,
-                    model=model_name,
-                    contents=prompt,
-                ),
-                timeout=18.0,
-            )
-            if ai_resp and ai_resp.text:
-                analysis_text = ai_resp.text
-                break
-        except asyncio.TimeoutError:
-            last_status = 504
-            last_error = f"[{model_name}] Gemini model timed out after 18s"
-        except APIError as api_exc:
-            last_status = api_exc.code or 502
-            last_error = f"[{model_name}] {api_exc.message or str(api_exc)}"
-            if last_status in (400, 401, 403, 429):
-                break
-        except Exception as exc:
-            last_status = 500
-            last_error = f"[{model_name}] {str(exc)}"
-
-    if not analysis_text:
-        raise HTTPException(status_code=last_status, detail=last_error)
-
-    await turso_exec(
-        "UPDATE ticket_state SET ai_analysis = ?, updated_at = ? WHERE incident_id = ?",
-        [analysis_text, datetime.now(timezone.utc).isoformat(), incident_id],
-    )
-    return {"incident_id": incident_id, "ai_analysis": analysis_text}
-
 # --- 7. Metrics, Topology, VMs & KQL ---
 @app.get("/api/metrics")
 async def get_soc_metrics():
