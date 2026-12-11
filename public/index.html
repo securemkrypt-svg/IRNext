@@ -134,12 +134,12 @@
         <input id="exp-assignee" type="text" placeholder="ALL or Analyst Name" class="bg-slate-950 border border-slate-700 text-slate-200 text-xs font-mono rounded-lg px-3 py-2 w-44 outline-none focus:border-cyan-500" />
       </div>
       <div>
-        <label class="block text-[11px] font-mono text-slate-400 mb-1">From Date</label>
-        <input id="exp-from" type="date" class="bg-slate-950 border border-slate-700 text-slate-200 text-xs font-mono rounded-lg px-3 py-2 outline-none focus:border-cyan-500" />
+        <label class="block text-[11px] font-mono text-slate-400 mb-1">From Date & Time</label>
+        <input id="exp-from" type="datetime-local" class="bg-slate-950 border border-slate-700 text-slate-200 text-xs font-mono rounded-lg px-3 py-2 outline-none focus:border-cyan-500" />
       </div>
       <div>
-        <label class="block text-[11px] font-mono text-slate-400 mb-1">To Date</label>
-        <input id="exp-to" type="date" class="bg-slate-950 border border-slate-700 text-slate-200 text-xs font-mono rounded-lg px-3 py-2 outline-none focus:border-cyan-500" />
+        <label class="block text-[11px] font-mono text-slate-400 mb-1">To Date & Time</label>
+        <input id="exp-to" type="datetime-local" class="bg-slate-950 border border-slate-700 text-slate-200 text-xs font-mono rounded-lg px-3 py-2 outline-none focus:border-cyan-500" />
       </div>
       <div class="flex gap-2 ml-auto">
         <button type="button" onclick="downloadExport('csv')" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-4 py-2 rounded-lg transition">
@@ -718,19 +718,44 @@
       });
     }
 
+    function getLocalNowIsoMinute() {
+      const now = new Date();
+      const offsetMs = now.getTimezoneOffset() * 60000;
+      return new Date(now.getTime() - offsetMs).toISOString().slice(0, 16);
+    }
+
+    function syncExportDateBounds() {
+      const maxNow = getLocalNowIsoMinute();
+      const fromEl = document.getElementById("exp-from");
+      const toEl = document.getElementById("exp-to");
+      if (fromEl) fromEl.max = maxNow;
+      if (toEl) toEl.max = maxNow;
+    }
+
     function downloadExport(format) {
       const params = new URLSearchParams();
       const sev = document.getElementById("exp-severity").value;
       const stage = document.getElementById("exp-stage").value;
       const assignee = document.getElementById("exp-assignee").value.trim();
-      const fromDate = document.getElementById("exp-from").value;
-      const toDate = document.getElementById("exp-to").value;
+      const fromVal = document.getElementById("exp-from").value;
+      const toVal = document.getElementById("exp-to").value;
+      const now = new Date();
+
+      if (fromVal && new Date(fromVal) > now) {
+        return showToast("From Date & Time cannot be in the future.", "error");
+      }
+      if (toVal && new Date(toVal) > now) {
+        return showToast("To Date & Time cannot be in the future.", "error");
+      }
+      if (fromVal && toVal && new Date(fromVal) > new Date(toVal)) {
+        return showToast("From Date & Time must be earlier than To Date & Time.", "error");
+      }
 
       if (sev && sev !== "ALL") params.set("severity", sev);
       if (stage && stage !== "ALL") params.set("stage", stage);
       if (assignee && assignee.toUpperCase() !== "ALL") params.set("assignee", assignee);
-      if (fromDate) params.set("from_date", fromDate);
-      if (toDate) params.set("to_date", toDate);
+      if (fromVal) params.set("from_date", new Date(fromVal).toISOString());
+      if (toVal) params.set("to_date", new Date(toVal).toISOString());
       params.set("format", format);
 
       window.location.href = `${API_BASE}/api/incidents/export?${params.toString()}`;
@@ -741,6 +766,7 @@
       document.getElementById("kpi-mtta").textContent = `${m.mtta_mins} min`; document.getElementById("kpi-mtti").textContent = `${m.mtti_mins} min`; document.getElementById("kpi-mttr").textContent = `${m.mttr_mins} min`; document.getElementById("kpi-sla").textContent = `${m.sla_compliance_pct}%`; document.getElementById("kpi-sla-sub").textContent = `${m.sla_breached} breaches / ${m.total_tracked} tracked`;
       document.getElementById("metrics-ledger").innerHTML = (m.ledger || []).map(r => `<tr><td class="py-2 pr-3 text-white">${escapeHtml(r.ticket_number)}</td><td class="py-2 pr-3">${escapeHtml(r.severity)}</td><td class="py-2 pr-3">${escapeHtml(r.assignee)}</td><td class="py-2 pr-3 text-cyan-300">${escapeHtml(r.stage)}</td><td class="py-2 pr-3">${r.ack_mins ?? "--"}</td><td class="py-2 pr-3">${r.contain_mins ?? "--"}</td><td class="py-2 pr-3">${r.resolve_mins ?? "--"}</td><td class="py-2 font-semibold ${r.sla_status === "BREACHED" ? "text-rose-400" : "text-emerald-400"}">${r.sla_status}</td></tr>`).join("") || `<tr><td colspan="8" class="py-4 text-center text-slate-500">No tracked incidents yet.</td></tr>`;
       renderMetricsCharts(m);
+      syncExportDateBounds();
     }
 
     async function loadTopology() {
@@ -768,7 +794,7 @@
       } finally { setBtnLoading(btn, false); }
     }
 
-    (async function init() { await checkHealth(); await loadAnalysts(); await loadIncidents(); })();
+    (async function init() { syncExportDateBounds(); await checkHealth(); await loadAnalysts(); await loadIncidents(); })();
   </script>
 </body>
 </html>
