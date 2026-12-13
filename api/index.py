@@ -97,31 +97,52 @@ async def _fetch_previous_occurrences(
         entities = [f"{r['kind']}: {r['value']}" for r in ent_rows if r.get("value")]
 
     exact_history = []
+    exact_ids = {incident_id}
     if raw_vals:
         placeholders = ",".join("?" for _ in raw_vals[:10])
-        exact_history = await turso_exec(
+        raw_exact = await turso_exec(
             f"""
-            SELECT ie.kind, ie.value, ir.incident_id, ir.ticket_number, ir.title,
-                   ir.severity, ir.current_stage, ir.ai_verdict, ir.last_justification, ir.created_utc
+            SELECT ie.kind, ie.value, ir.incident_id,
+                   COALESCE(ir.ticket_number, CASE WHEN ts.incident_number IS NOT NULL THEN printf('INC-%05d', ts.incident_number) END) AS ticket_number,
+                   ir.title, ir.severity, ir.current_stage, ir.ai_verdict, ir.last_justification, ir.created_utc
             FROM incident_entities ie
             JOIN ir_lifecycle ir ON ie.incident_id = ir.incident_id
+            LEFT JOIN ticket_state ts ON ir.incident_id = ts.incident_id
             WHERE ie.value IN ({placeholders}) AND ie.incident_id != ?
-            ORDER BY ir.created_utc DESC LIMIT 8
+            ORDER BY ir.created_utc DESC LIMIT 12
             """,
             raw_vals[:10] + [incident_id],
         )
+        # Deduplicate by incident_id while aggregating matched entities
+        by_inc = {}
+        for row in raw_exact:
+            iid = row["incident_id"]
+            exact_ids.add(iid)
+            if iid not in by_inc:
+                by_inc[iid] = dict(row)
+            else:
+                by_inc[iid]["value"] = f"{by_inc[iid]['value']}, {row['value']}"
+        exact_history = list(by_inc.values())[:8]
 
     query_text = f"Title: {title} | Severity: {severity} | Entities: {', '.join(entities)} | Desc: {description}"
     query_vec = await _get_embedding(query_text, task_type="RETRIEVAL_QUERY")
     rag_matches = []
     if query_vec:
         closed_rows = await turso_exec(
-            "SELECT incident_id, ticket_number, title, severity, ai_verdict, last_justification, embedding_json, resolved_utc "
-            "FROM ir_lifecycle WHERE embedding_json IS NOT NULL AND incident_id != ?",
+            """
+            SELECT ir.incident_id,
+                   COALESCE(ir.ticket_number, CASE WHEN ts.incident_number IS NOT NULL THEN printf('INC-%05d', ts.incident_number) END) AS ticket_number,
+                   ir.title, ir.severity, ir.ai_verdict, ir.last_justification, ir.embedding_json, ir.resolved_utc
+            FROM ir_lifecycle ir
+            LEFT JOIN ticket_state ts ON ir.incident_id = ts.incident_id
+            WHERE ir.embedding_json IS NOT NULL AND ir.incident_id != ?
+            """,
             [incident_id],
         )
         scored = []
         for r in closed_rows:
+            if r["incident_id"] in exact_ids:
+                continue
             try:
                 sim = _cosine_similarity(query_vec, json.loads(r["embedding_json"]))
                 if sim >= 0.55:
@@ -232,6 +253,18 @@ async def ensure_db():
             await turso_exec(alter_sql)
         except Exception:
             pass
+    try:
+        await turso_exec("""
+            UPDATE ir_lifecycle
+            SET ticket_number = (
+                SELECT printf('INC-%05d', ts.incident_number)
+                FROM ticket_state ts
+                WHERE ts.incident_id = ir_lifecycle.incident_id AND ts.incident_number IS NOT NULL
+            )
+            WHERE ticket_number IS NULL OR ticket_number = ''
+        """)
+    except Exception:
+        pass
     _db_initialized = True
 
 # --- 3. Azure OAuth2 & Fast KQL Runner ---
@@ -464,7 +497,7 @@ async def transition_ir_stage(incident_id: str, body: StageTransitionRequest):
             raise HTTPException(status_code=put_inc.status_code, detail=f"Sentinel sync failed: {put_inc.text}")
 
     await turso_batch([
-        ("INSERT INTO ir_lifecycle (incident_id, ticket_number, title, severity, assignee, current_stage, created_utc, sla_minutes, last_justification) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(incident_id) DO UPDATE SET assignee = excluded.assignee, current_stage = excluded.current_stage, last_justification = excluded.last_justification", [incident_id, body.ticket_number, body.title, body.severity, body.assignee, body.target_stage, body.created_utc or now_iso, sla_mins, body.justification.strip()]),
+        ("INSERT INTO ir_lifecycle (incident_id, ticket_number, title, severity, assignee, current_stage, created_utc, sla_minutes, last_justification) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(incident_id) DO UPDATE SET ticket_number = COALESCE(NULLIF(ir_lifecycle.ticket_number, ''), excluded.ticket_number), title = COALESCE(NULLIF(ir_lifecycle.title, ''), excluded.title), severity = COALESCE(NULLIF(ir_lifecycle.severity, ''), excluded.severity), created_utc = COALESCE(ir_lifecycle.created_utc, excluded.created_utc), assignee = excluded.assignee, current_stage = excluded.current_stage, last_justification = excluded.last_justification", [incident_id, body.ticket_number, body.title, body.severity, body.assignee, body.target_stage, body.created_utc or now_iso, sla_mins, body.justification.strip()]),
         (f"UPDATE ir_lifecycle SET {col} = COALESCE({col}, ?) WHERE incident_id = ?", [now_iso, incident_id]),
         ("UPDATE ticket_state SET assigned_to = ?, snow_state = ?, updated_at = ? WHERE incident_id = ?", [body.assignee, "Resolved" if body.target_stage == "Resolution" else "In Progress", now_iso, incident_id]),
         ("INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, created_at) VALUES (?, ?, ?, ?, 1, ?)", [comment_id, incident_id, body.assignee, note_msg, now_iso]),
@@ -696,11 +729,18 @@ async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
 @app.get("/api/metrics")
 async def get_soc_metrics():
     await ensure_db()
-    rows = await turso_exec("SELECT incident_id, ticket_number, title, severity, assignee, current_stage, created_utc, acknowledged_utc, contained_utc, resolved_utc, sla_minutes FROM ir_lifecycle")
+    rows = await turso_exec("""
+        SELECT ir.incident_id,
+               COALESCE(ir.ticket_number, CASE WHEN ts.incident_number IS NOT NULL THEN printf('INC-%05d', ts.incident_number) END) AS ticket_number,
+               ir.title, ir.severity, ir.assignee, ir.current_stage,
+               ir.created_utc, ir.assigned_utc, ir.acknowledged_utc, ir.contained_utc, ir.resolved_utc, ir.sla_minutes
+        FROM ir_lifecycle ir
+        LEFT JOIN ticket_state ts ON ir.incident_id = ts.incident_id
+    """)
     mtta, mtti, mttr, ledger, met, breached, now = [], [], [], [], 0, 0, datetime.now(timezone.utc)
     parse_ts = lambda v: datetime.fromisoformat(v.replace("Z", "+00:00")) if v else None
     for r in rows:
-        t0 = parse_ts(r["created_utc"])
+        t0 = parse_ts(r["created_utc"] or r["assigned_utc"])
         if not t0: continue
         t_ack, t_cnt, t_res = parse_ts(r["acknowledged_utc"]), parse_ts(r["contained_utc"]), parse_ts(r["resolved_utc"])
         ack_m = round(max(0.1, (t_ack - t0).total_seconds() / 60), 1) if t_ack else None
@@ -767,13 +807,15 @@ async def export_incident_data(
         params.append(from_date)
     if to_date:
         clauses.append("ir.created_utc <= ?")
-        params.append(f"{to_date}T23:59:59Z")
+        params.append(to_date if "T" in to_date else f"{to_date}T23:59:59Z")
 
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
 
     rows = await turso_exec(f"""
         SELECT
-            ir.incident_id, ir.ticket_number, ir.title, ir.severity,
+            ir.incident_id,
+            COALESCE(ir.ticket_number, CASE WHEN ts.incident_number IS NOT NULL THEN printf('INC-%05d', ts.incident_number) END) AS ticket_number,
+            ir.title, ir.severity,
             ir.assignee, ir.current_stage, ir.sla_minutes,
             ir.created_utc, ir.assigned_utc, ir.acknowledged_utc,
             ir.contained_utc, ir.eradicated_utc, ir.resolved_utc,
