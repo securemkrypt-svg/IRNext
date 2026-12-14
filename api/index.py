@@ -2,14 +2,15 @@ import os
 import time
 import uuid
 import asyncio
+import hashlib
 from datetime import datetime, timezone
 import json
 import math
 from typing import Optional, Literal
 import httpx
-from fastapi import FastAPI, HTTPException, Header
+from fastapi import FastAPI, HTTPException, Header, File, Form, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -39,6 +40,8 @@ WS_NAME = os.getenv("AZURE_WORKSPACE_NAME", "").strip()
 WS_ID = os.getenv("AZURE_WORKSPACE_ID", "").strip()
 GEMINI_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 VM_ADMIN_SECRET = os.getenv("VM_ADMIN_SECRET", "MKRYPT-OPS-2026").strip()
+HA_BASE_URL = "https://www.hybrid-analysis.com/api/v2"
+HA_API_KEY = os.getenv("HYBRID_ANALYSIS_API_KEY", "").strip()
 
 TURSO_URL = os.getenv("TURSO_DATABASE_URL", "").strip().replace("libsql://", "https://").rstrip("/")
 TURSO_TOKEN = os.getenv("TURSO_AUTH_TOKEN", "").strip()
@@ -113,7 +116,6 @@ async def _fetch_previous_occurrences(
             """,
             raw_vals[:10] + [incident_id],
         )
-        # Deduplicate by incident_id while aggregating matched entities
         by_inc = {}
         for row in raw_exact:
             iid = row["incident_id"]
@@ -240,6 +242,8 @@ async def ensure_db():
         ("CREATE TABLE IF NOT EXISTS work_notes (id TEXT PRIMARY KEY, incident_id TEXT NOT NULL, author TEXT NOT NULL, note TEXT NOT NULL, synced_to_sentinel INTEGER DEFAULT 1, created_at TEXT NOT NULL)", None),
         ("CREATE TABLE IF NOT EXISTS ir_lifecycle (incident_id TEXT PRIMARY KEY, ticket_number TEXT, title TEXT, severity TEXT DEFAULT 'Medium', assignee TEXT DEFAULT 'T1-Triage-Bin', current_stage TEXT DEFAULT 'Assignment', created_utc TEXT, assigned_utc TEXT, acknowledged_utc TEXT, contained_utc TEXT, eradicated_utc TEXT, resolved_utc TEXT, sla_minutes INTEGER DEFAULT 60, last_justification TEXT)", None),
         ("CREATE TABLE IF NOT EXISTS incident_entities (id INTEGER PRIMARY KEY AUTOINCREMENT, incident_id TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, UNIQUE(incident_id, kind, value))", None),
+        ("CREATE TABLE IF NOT EXISTS sandbox_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_number TEXT NOT NULL, artifact_type TEXT NOT NULL, artifact_value TEXT NOT NULL, environment_id INTEGER NOT NULL, job_id TEXT, sha256 TEXT, state TEXT NOT NULL, verdict TEXT, threat_score INTEGER, vx_family TEXT, mitre_tags TEXT, report_url TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)", None),
+        ("CREATE INDEX IF NOT EXISTS idx_sandbox_ticket ON sandbox_jobs(ticket_number)", None),
         ("INSERT OR IGNORE INTO analysts (id, name, role, email) VALUES (?, ?, ?, ?)", ["bin", "T1-Triage-Bin", "Unassigned Queue", "soc-queue@mkrypt.local"]),
         ("INSERT OR IGNORE INTO analysts (id, name, role, email) VALUES (?, ?, ?, ?)", ["mohan", "Mohan Krishna", "Senior Threat Detection Engineer", "mohan@mkrypt.local"]),
         ("INSERT OR IGNORE INTO analysts (id, name, role, email) VALUES (?, ?, ?, ?)", ["analyst1", "Tier-1 SOC Analyst", "Incident Responder", "t1-soc@mkrypt.local"]),
@@ -330,10 +334,23 @@ class KqlQueryRequest(BaseModel):
     query: str
     timespan: str = "PT24H"
 
+class SandboxSubmitRequest(BaseModel):
+    ticket_number: str = Field(..., min_length=2, max_length=64)
+    artifact_type: Literal["url", "hash"]
+    artifact_value: str = Field(..., min_length=5, max_length=2048)
+    environment_id: int = Field(default=160)
+
 # --- 5. Health & Analysts ---
 @app.get("/api/health")
 async def health_check():
-    return {"status": "online", "resource_group": RG, "workspace_configured": bool(WS_NAME and WS_ID), "gemini_configured": bool(GEMINI_KEY), "turso_configured": bool(TURSO_URL and TURSO_TOKEN)}
+    return {
+        "status": "online",
+        "resource_group": RG,
+        "workspace_configured": bool(WS_NAME and WS_ID),
+        "gemini_configured": bool(GEMINI_KEY),
+        "turso_configured": bool(TURSO_URL and TURSO_TOKEN),
+        "sandbox_configured": bool(HA_API_KEY),
+    }
 
 @app.get("/api/analysts")
 async def list_analysts():
@@ -705,7 +722,6 @@ async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
     if not structured_obj:
         raise HTTPException(status_code=last_status, detail=last_error)
 
-    # Format readable markdown for backward compatibility + store verdict
     analysis_text = (
         f"**Verdict:** {structured_obj.verdict} ({structured_obj.confidence} Confidence)\n\n"
         f"**Previous Occurrences & Trend:** {structured_obj.previous_occurrences_trend}\n\n"
@@ -725,6 +741,7 @@ async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
         "structured_triage": structured_obj.model_dump(),
         "rag_matches": rag_matches,
     }
+
 # --- 7. Metrics, Topology, VMs & KQL ---
 @app.get("/api/metrics")
 async def get_soc_metrics():
@@ -787,9 +804,9 @@ async def export_incident_data(
     severity: Optional[str] = None,
     stage: Optional[str] = None,
     assignee: Optional[str] = None,
-    from_date: Optional[str] = None,   # YYYY-MM-DD
-    to_date: Optional[str] = None,     # YYYY-MM-DD
-    format: str = "csv",               # "csv" or "json"
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+    format: str = "csv",
 ):
     await ensure_db()
     clauses, params = [], []
@@ -853,8 +870,261 @@ async def export_incident_data(
         headers={"Content-Disposition": "attachment; filename=mkrypt_soc_export.csv"},
     )
 
-
-
 @app.post("/api/lab/kql-execute")
 async def execute_kql_query(payload: KqlQueryRequest):
     return {"rows": await run_kql(payload.query, payload.timespan)}
+
+# --- 8. Hybrid Analysis Sandbox ---
+def _ha_headers() -> dict:
+    if not HA_API_KEY:
+        raise HTTPException(status_code=500, detail="HYBRID_ANALYSIS_API_KEY is missing in Vercel environment variables")
+    return {
+        "api-key": HA_API_KEY,
+        "user-agent": "IRNext-SOC-Sandbox/1.0",
+        "accept": "application/json",
+    }
+
+async def _record_sandbox_work_note(ticket_number: str, note_text: str):
+    if not ticket_number:
+        return
+    rows = await turso_exec(
+        """
+        SELECT ir.incident_id
+        FROM ir_lifecycle ir
+        LEFT JOIN ticket_state ts ON ir.incident_id = ts.incident_id
+        WHERE ir.ticket_number = ?
+           OR (ts.incident_number IS NOT NULL AND printf('INC-%05d', ts.incident_number) = ?)
+        LIMIT 1
+        """,
+        [ticket_number, ticket_number],
+    )
+    if not rows:
+        return
+    inc_id = rows[0]["incident_id"]
+    now_iso = datetime.now(timezone.utc).isoformat()
+    await turso_exec(
+        "INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, created_at) VALUES (?, ?, ?, ?, 0, ?)",
+        [str(uuid.uuid4()), inc_id, "HybridAnalysis-Sandbox", note_text, now_iso],
+    )
+
+@app.get("/api/sandbox/ticket/{ticket_number}")
+async def list_ticket_sandbox_jobs(ticket_number: str):
+    await ensure_db()
+    rows = await turso_exec(
+        """
+        SELECT id, ticket_number, artifact_type, artifact_value, environment_id,
+               job_id, sha256, state, verdict, threat_score, vx_family,
+               mitre_tags, report_url, created_at, updated_at
+        FROM sandbox_jobs
+        WHERE ticket_number = ?
+        ORDER BY id DESC
+        """,
+        [ticket_number],
+    )
+    return {"jobs": rows}
+
+@app.post("/api/sandbox/submit")
+async def submit_artifact_sandbox(payload: SandboxSubmitRequest):
+    await ensure_db()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    val = payload.artifact_value.strip()
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        if payload.artifact_type == "hash":
+            resp = await client.post(
+                f"{HA_BASE_URL}/search/hash",
+                headers=_ha_headers(),
+                data={"hash": val},
+            )
+            if resp.status_code != 200:
+                raise HTTPException(status_code=resp.status_code, detail=resp.text[:300])
+
+            results = resp.json()
+            if not results:
+                return {"state": "NOT_FOUND", "message": "Hash not found in Hybrid Analysis database"}
+
+            top = results[0]
+            job_id = top.get("job_id", "")
+            sha256 = top.get("sha256", val)
+            verdict = top.get("verdict") or "unknown"
+            score = top.get("threat_score")
+            family = top.get("vx_family") or ""
+            mitre = json.dumps([m.get("attck_id") for m in top.get("mitre_attcks", []) if m.get("attck_id")])
+            report_url = f"https://www.hybrid-analysis.com/sample/{sha256}"
+
+            await turso_exec(
+                """
+                INSERT INTO sandbox_jobs (
+                    ticket_number, artifact_type, artifact_value, environment_id,
+                    job_id, sha256, state, verdict, threat_score, vx_family,
+                    mitre_tags, report_url, created_at, updated_at
+                ) VALUES (?, 'hash', ?, ?, ?, ?, 'SUCCESS', ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [payload.ticket_number, val, payload.environment_id, job_id, sha256,
+                 verdict, score, family, mitre, report_url, now_iso, now_iso],
+            )
+            await _record_sandbox_work_note(
+                payload.ticket_number,
+                f"[Sandbox Hash Lookup] {val} -> Verdict: {verdict.upper()} | Score: {score}/100 | Family: {family or 'N/A'} | {report_url}",
+            )
+            return {
+                "state": "SUCCESS",
+                "job_id": job_id,
+                "verdict": verdict,
+                "threat_score": score,
+                "vx_family": family,
+                "report_url": report_url,
+            }
+
+        resp = await client.post(
+            f"{HA_BASE_URL}/submit/url",
+            headers=_ha_headers(),
+            data={"url": val, "environment_id": str(payload.environment_id)},
+        )
+        if resp.status_code not in (200, 201):
+            raise HTTPException(status_code=resp.status_code, detail=resp.text[:350])
+
+        data = resp.json()
+        job_id = data.get("job_id")
+        sha256 = data.get("sha256", "")
+        report_url = f"https://www.hybrid-analysis.com/sample/{sha256}/{job_id}" if sha256 and job_id else ""
+
+        await turso_exec(
+            """
+            INSERT INTO sandbox_jobs (
+                ticket_number, artifact_type, artifact_value, environment_id,
+                job_id, sha256, state, report_url, created_at, updated_at
+            ) VALUES (?, 'url', ?, ?, ?, ?, 'IN_QUEUE', ?, ?, ?)
+            """,
+            [payload.ticket_number, val, payload.environment_id, job_id, sha256, report_url, now_iso, now_iso],
+        )
+        return {"state": "IN_QUEUE", "job_id": job_id, "sha256": sha256, "report_url": report_url}
+
+@app.post("/api/sandbox/upload")
+async def upload_file_sandbox(
+    ticket_number: str = Form(...),
+    environment_id: int = Form(160),
+    file: UploadFile = File(...),
+):
+    await ensure_db()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    raw = await file.read()
+    if len(raw) > 4 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File exceeds Vercel 4MB upload limit")
+
+    sha256_hex = hashlib.sha256(raw).hexdigest()
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        check = await client.post(f"{HA_BASE_URL}/search/hash", headers=_ha_headers(), data={"hash": sha256_hex})
+        if check.status_code == 200 and check.json():
+            top = check.json()[0]
+            verdict = top.get("verdict") or "unknown"
+            score = top.get("threat_score")
+            family = top.get("vx_family") or ""
+            job_id = top.get("job_id", "")
+            mitre = json.dumps([m.get("attck_id") for m in top.get("mitre_attcks", []) if m.get("attck_id")])
+            report_url = f"https://www.hybrid-analysis.com/sample/{sha256_hex}"
+
+            await turso_exec(
+                """
+                INSERT INTO sandbox_jobs (
+                    ticket_number, artifact_type, artifact_value, environment_id,
+                    job_id, sha256, state, verdict, threat_score, vx_family,
+                    mitre_tags, report_url, created_at, updated_at
+                ) VALUES (?, 'file', ?, ?, ?, ?, 'SUCCESS', ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [ticket_number, file.filename, environment_id, job_id, sha256_hex,
+                 verdict, score, family, mitre, report_url, now_iso, now_iso],
+            )
+            await _record_sandbox_work_note(
+                ticket_number,
+                f"[Sandbox Cached File Match] {file.filename} ({sha256_hex[:12]}...) -> Verdict: {verdict.upper()} | Score: {score}/100 | Family: {family or 'N/A'} | {report_url}",
+            )
+            return {
+                "state": "SUCCESS",
+                "cached_hash": True,
+                "job_id": job_id,
+                "verdict": verdict,
+                "threat_score": score,
+                "vx_family": family,
+                "report_url": report_url,
+            }
+
+        resp = await client.post(
+            f"{HA_BASE_URL}/submit/file",
+            headers=_ha_headers(),
+            data={"environment_id": str(environment_id)},
+            files={"file": (file.filename, raw, file.content_type or "application/octet-stream")},
+        )
+        if resp.status_code not in (200, 201):
+            raise HTTPException(status_code=resp.status_code, detail=resp.text[:350])
+
+        data = resp.json()
+        job_id = data.get("job_id")
+        report_url = f"https://www.hybrid-analysis.com/sample/{sha256_hex}/{job_id}"
+
+        await turso_exec(
+            """
+            INSERT INTO sandbox_jobs (
+                ticket_number, artifact_type, artifact_value, environment_id,
+                job_id, sha256, state, report_url, created_at, updated_at
+            ) VALUES (?, 'file', ?, ?, ?, ?, 'IN_QUEUE', ?, ?, ?)
+            """,
+            [ticket_number, file.filename, environment_id, job_id, sha256_hex, report_url, now_iso, now_iso],
+        )
+        return {"state": "IN_QUEUE", "cached_hash": False, "job_id": job_id, "report_url": report_url}
+
+@app.get("/api/sandbox/status/{job_id}")
+async def poll_sandbox_job(job_id: str, ticket_number: Optional[str] = None):
+    await ensure_db()
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    async with httpx.AsyncClient(timeout=12.0) as client:
+        st_resp = await client.get(f"{HA_BASE_URL}/report/{job_id}/state", headers=_ha_headers())
+        if st_resp.status_code != 200:
+            raise HTTPException(status_code=st_resp.status_code, detail=st_resp.text[:300])
+
+        state = st_resp.json().get("state", "UNKNOWN")
+        if state != "SUCCESS":
+            await turso_exec(
+                "UPDATE sandbox_jobs SET state = ?, updated_at = ? WHERE job_id = ?",
+                [state, now_iso, job_id],
+            )
+            return {"job_id": job_id, "state": state}
+
+        sum_resp = await client.get(f"{HA_BASE_URL}/report/{job_id}/summary", headers=_ha_headers())
+        summary = sum_resp.json() if sum_resp.status_code == 200 else {}
+
+    verdict = summary.get("verdict") or "unknown"
+    score = summary.get("threat_score")
+    family = summary.get("vx_family") or ""
+    sha256 = summary.get("sha256") or ""
+    mitre_list = [m.get("attck_id") for m in summary.get("mitre_attcks", []) if m.get("attck_id")]
+    report_url = f"https://www.hybrid-analysis.com/sample/{sha256}/{job_id}" if sha256 else ""
+
+    await turso_exec(
+        """
+        UPDATE sandbox_jobs
+        SET state = 'SUCCESS', verdict = ?, threat_score = ?, vx_family = ?,
+            mitre_tags = ?, sha256 = COALESCE(NULLIF(?, ''), sha256),
+            report_url = COALESCE(NULLIF(?, ''), report_url), updated_at = ?
+        WHERE job_id = ?
+        """,
+        [verdict, score, family, json.dumps(mitre_list), sha256, report_url, now_iso, job_id],
+    )
+
+    if ticket_number:
+        await _record_sandbox_work_note(
+            ticket_number,
+            f"[Hybrid Analysis Sandbox ({job_id})] Verdict: {verdict.upper()} | Score: {score}/100 | Family: {family or 'N/A'} | {report_url}",
+        )
+
+    return {
+        "job_id": job_id,
+        "state": "SUCCESS",
+        "verdict": verdict,
+        "threat_score": score,
+        "vx_family": family,
+        "mitre_tags": mitre_list,
+        "report_url": report_url,
+    }
