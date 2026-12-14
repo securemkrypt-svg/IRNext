@@ -930,51 +930,92 @@ async def submit_artifact_sandbox(payload: SandboxSubmitRequest):
     val = payload.artifact_value.strip()
 
     async with httpx.AsyncClient(timeout=15.0) as client:
-        if payload.artifact_type == "hash":
-            resp = await client.post(
-                f"{HA_BASE_URL}/search/hash",
-                headers=_ha_headers(),
-                data={"hash": val},
+        # 2. Normalize URL scheme
+        if not val.lower().startswith(("http://", "https://")):
+            val = f"https://{val}"
+
+        # 3. Primary URL Analysis via /quick-scan/url (application/x-www-form-urlencoded)
+        qs_resp = await client.post(
+            f"{HA_BASE_URL}/quick-scan/url",
+            headers=_ha_headers(),
+            data={
+                "scan_type": "all",
+                "url": val,
+                "comment": f"IRNext SOC Case {payload.ticket_number}",
+            },
+        )
+        if qs_resp.status_code not in (200, 201):
+            raise HTTPException(
+                status_code=qs_resp.status_code,
+                detail=f"HA QuickScan ({qs_resp.status_code}): {qs_resp.text[:350]}",
             )
-            if resp.status_code != 200:
-                raise HTTPException(status_code=resp.status_code, detail=resp.text[:300])
 
-            results = resp.json()
-            if not results:
-                return {"state": "NOT_FOUND", "message": "Hash not found in Hybrid Analysis database"}
+        qs_data = qs_resp.json()
+        scan_id = str(qs_data.get("id") or "")
+        sha256 = qs_data.get("sha256") or ""
+        finished = bool(qs_data.get("finished", False))
+        scanners = qs_data.get("scanners") or []
 
-            top = results[0]
-            job_id = top.get("job_id", "")
-            sha256 = top.get("sha256", val)
-            verdict = top.get("verdict") or "unknown"
-            score = top.get("threat_score")
-            family = top.get("vx_family") or ""
-            mitre = json.dumps([m.get("attck_id") for m in top.get("mitre_attcks", []) if m.get("attck_id")])
-            report_url = f"https://www.hybrid-analysis.com/sample/{sha256}"
+        malicious_hits = sum(
+            1 for s in scanners if (s.get("status") or "").lower() == "malicious"
+        )
+        suspicious_hits = sum(
+            1 for s in scanners if (s.get("status") or "").lower() == "suspicious"
+        )
+        score = min(100, malicious_hits * 35 + suspicious_hits * 15)
+        verdict = (
+            "malicious"
+            if malicious_hits > 0
+            else ("suspicious" if suspicious_hits > 0 else "no specific threat")
+        )
+        report_url = (
+            f"https://www.hybrid-analysis.com/sample/{sha256}" if sha256 else ""
+        )
+        job_state = "SUCCESS" if finished else "IN_PROGRESS"
 
-            await turso_exec(
-                """
-                INSERT INTO sandbox_jobs (
-                    ticket_number, artifact_type, artifact_value, environment_id,
-                    job_id, sha256, state, verdict, threat_score, vx_family,
-                    mitre_tags, report_url, created_at, updated_at
-                ) VALUES (?, 'hash', ?, ?, ?, ?, 'SUCCESS', ?, ?, ?, ?, ?, ?, ?)
-                """,
-                [payload.ticket_number, val, payload.environment_id, job_id, sha256,
-                 verdict, score, family, mitre, report_url, now_iso, now_iso],
-            )
-            await _record_sandbox_work_note(
+        await turso_exec(
+            """
+            INSERT INTO sandbox_jobs (
+                incident_id, ticket_number, artifact_type, artifact_value, environment_id,
+                job_id, sha256, state, verdict, threat_score, vx_family,
+                mitre_tags, report_url, created_at, updated_at
+            ) VALUES (?, ?, 'url', ?, ?, ?, ?, ?, ?, ?, 'QuickScan', '[]', ?, ?, ?)
+            """,
+            [
+                inc_id,
                 payload.ticket_number,
-                f"[Sandbox Hash Lookup] {val} -> Verdict: {verdict.upper()} | Score: {score}/100 | Family: {family or 'N/A'} | {report_url}",
+                val,
+                payload.environment_id,
+                f"qs:{scan_id}" if scan_id else "",
+                sha256,
+                job_state,
+                verdict if finished else None,
+                score if finished else None,
+                report_url,
+                now_iso,
+                now_iso,
+            ],
+        )
+
+        if finished:
+            await _record_sandbox_telemetry(
+                payload.ticket_number,
+                f"[Hybrid Analysis URL QuickScan] {val} -> Verdict: {verdict.upper()} "
+                f"(Malicious: {malicious_hits}, Suspicious: {suspicious_hits}) | {report_url}",
+                incident_id=inc_id,
+                entity_kind="Url",
+                entity_value=val,
             )
-            return {
-                "state": "SUCCESS",
-                "job_id": job_id,
-                "verdict": verdict,
-                "threat_score": score,
-                "vx_family": family,
-                "report_url": report_url,
-            }
+
+        return {
+            "state": job_state,
+            "job_id": f"qs:{scan_id}" if scan_id else "",
+            "sha256": sha256,
+            "verdict": verdict if finished else None,
+            "threat_score": score if finished else None,
+            "vx_family": "QuickScan",
+            "report_url": report_url,
+        }
 
         resp = await client.post(
             f"{HA_BASE_URL}/submit/url",
@@ -1079,10 +1120,79 @@ async def poll_sandbox_job(job_id: str, ticket_number: Optional[str] = None):
     await ensure_db()
     now_iso = datetime.now(timezone.utc).isoformat()
 
-    async with httpx.AsyncClient(timeout=12.0) as client:
-        st_resp = await client.get(f"{HA_BASE_URL}/report/{job_id}/state", headers=_ha_headers())
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        # Handle QuickScan URL jobs (prefixed with qs:)
+        if job_id.startswith("qs:"):
+            raw_id = job_id.split(":", 1)[1]
+            qs_resp = await client.get(
+                f"{HA_BASE_URL}/quick-scan/{raw_id}", headers=_ha_headers()
+            )
+            if qs_resp.status_code != 200:
+                raise HTTPException(
+                    status_code=qs_resp.status_code, detail=qs_resp.text[:300]
+                )
+
+            qs_data = qs_resp.json()
+            if not qs_data.get("finished", False):
+                await turso_exec(
+                    "UPDATE sandbox_jobs SET state = 'IN_PROGRESS', updated_at = ? WHERE job_id = ?",
+                    [now_iso, job_id],
+                )
+                return {"job_id": job_id, "state": "IN_PROGRESS"}
+
+            scanners = qs_data.get("scanners") or []
+            malicious_hits = sum(
+                1 for s in scanners if (s.get("status") or "").lower() == "malicious"
+            )
+            suspicious_hits = sum(
+                1 for s in scanners if (s.get("status") or "").lower() == "suspicious"
+            )
+            score = min(100, malicious_hits * 35 + suspicious_hits * 15)
+            verdict = (
+                "malicious"
+                if malicious_hits > 0
+                else ("suspicious" if suspicious_hits > 0 else "no specific threat")
+            )
+            sha256 = qs_data.get("sha256") or ""
+            report_url = (
+                f"https://www.hybrid-analysis.com/sample/{sha256}" if sha256 else ""
+            )
+
+            await turso_exec(
+                """
+                UPDATE sandbox_jobs
+                SET state = 'SUCCESS', verdict = ?, threat_score = ?, vx_family = 'QuickScan',
+                    sha256 = COALESCE(NULLIF(?, ''), sha256),
+                    report_url = COALESCE(NULLIF(?, ''), report_url), updated_at = ?
+                WHERE job_id = ?
+                """,
+                [verdict, score, sha256, report_url, now_iso, job_id],
+            )
+
+            if ticket_number:
+                await _record_sandbox_telemetry(
+                    ticket_number,
+                    f"[Hybrid Analysis URL QuickScan ({raw_id})] Verdict: {verdict.upper()} | Score: {score}/100 | {report_url}",
+                )
+
+            return {
+                "job_id": job_id,
+                "state": "SUCCESS",
+                "verdict": verdict,
+                "threat_score": score,
+                "vx_family": "QuickScan",
+                "mitre_tags": [],
+                "report_url": report_url,
+            }
+
+        # Handle Full Sandbox File Detonation jobs
+        st_resp = await client.get(
+            f"{HA_BASE_URL}/report/{job_id}/state", headers=_ha_headers()
+        )
         if st_resp.status_code != 200:
-            raise HTTPException(status_code=st_resp.status_code, detail=st_resp.text[:300])
+            raise HTTPException(
+                status_code=st_resp.status_code, detail=st_resp.text[:300]
+            )
 
         state = st_resp.json().get("state", "UNKNOWN")
         if state != "SUCCESS":
@@ -1092,15 +1202,23 @@ async def poll_sandbox_job(job_id: str, ticket_number: Optional[str] = None):
             )
             return {"job_id": job_id, "state": state}
 
-        sum_resp = await client.get(f"{HA_BASE_URL}/report/{job_id}/summary", headers=_ha_headers())
+        sum_resp = await client.get(
+            f"{HA_BASE_URL}/report/{job_id}/summary", headers=_ha_headers()
+        )
         summary = sum_resp.json() if sum_resp.status_code == 200 else {}
 
     verdict = summary.get("verdict") or "unknown"
     score = summary.get("threat_score")
     family = summary.get("vx_family") or ""
     sha256 = summary.get("sha256") or ""
-    mitre_list = [m.get("attck_id") for m in summary.get("mitre_attcks", []) if m.get("attck_id")]
-    report_url = f"https://www.hybrid-analysis.com/sample/{sha256}/{job_id}" if sha256 else ""
+    mitre_list = [
+        m.get("attck_id")
+        for m in summary.get("mitre_attcks", [])
+        if m.get("attck_id")
+    ]
+    report_url = (
+        f"https://www.hybrid-analysis.com/sample/{sha256}/{job_id}" if sha256 else ""
+    )
 
     await turso_exec(
         """
@@ -1110,11 +1228,20 @@ async def poll_sandbox_job(job_id: str, ticket_number: Optional[str] = None):
             report_url = COALESCE(NULLIF(?, ''), report_url), updated_at = ?
         WHERE job_id = ?
         """,
-        [verdict, score, family, json.dumps(mitre_list), sha256, report_url, now_iso, job_id],
+        [
+            verdict,
+            score,
+            family,
+            json.dumps(mitre_list),
+            sha256,
+            report_url,
+            now_iso,
+            job_id,
+        ],
     )
 
     if ticket_number:
-        await _record_sandbox_work_note(
+        await _record_sandbox_telemetry(
             ticket_number,
             f"[Hybrid Analysis Sandbox ({job_id})] Verdict: {verdict.upper()} | Score: {score}/100 | Family: {family or 'N/A'} | {report_url}",
         )
