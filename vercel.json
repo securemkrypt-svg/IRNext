@@ -5,10 +5,9 @@
       "maxDuration": 60
     }
   },
+  "trailingSlash": false,
   "rewrites": [
-    {
-      "source": "/api/(.*)",
-      "destination": "/api/index.py"
-    }
+    { "source": "/api/(.*)", "destination": "/api/index.py" },
+    { "source": "/(.*)", "destination": "public/index.html" }
   ]
 }
