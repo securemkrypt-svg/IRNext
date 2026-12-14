@@ -258,6 +258,7 @@
 
     let incidentsCache = [], analystsCache = [], selectedIncidentId = null, pendingStage = null;
     let aiLoadingIncidentId = null, aiLoadingStep = "", aiPanelOpen = true, aiErrorByIncident = {}, prevOccByIncident = {}, structuredTriageByIncident = {};
+    let detonationJobsByTicket = {}, activeDetonationPollers = {};
 
     document.getElementById("frame-linux").src = LINUX_TTYD_URL; document.getElementById("link-linux").href = LINUX_TTYD_URL;
     document.getElementById("frame-win").src = WIN_NOVNC_URL; document.getElementById("link-win").href = WIN_NOVNC_URL;
@@ -367,10 +368,14 @@
 
     function selectIncident(incId) {
       selectedIncidentId = incId;
+      const inc = incidentsCache.find(i => i.incident_id === incId);
       renderIncidentList();
       renderIncidentDetail(incId);
       loadEntities(incId);
       loadPreviousOccurrences(incId);
+      if (inc?.ticket_number) {
+        loadDetonationHistory(inc.ticket_number);
+      }
     }
 
     function renderIncidentDetail(incId) {
@@ -382,6 +387,7 @@
       const nextStage = IR_STAGES[nextStageIdx];
       const aiErr = aiErrorByIncident[incId];
       const isAiLoading = aiLoadingIncidentId === incId;
+      const cachedJobs = detonationJobsByTicket[inc.ticket_number];
 
       const analystOptions = analystsCache.map(a => `<option value="${escapeHtml(a.name)}" ${a.name === inc.assigned_to ? "selected" : ""}>${escapeHtml(a.name)} (${escapeHtml(a.role)})</option>`).join("");
       const stageStepsHtml = IR_STAGES.map((st, idx) => {
@@ -396,7 +402,7 @@
 
       const notesHtml = (inc.work_notes || []).map(n => `
         <div class="bg-slate-950/80 border border-slate-800/80 rounded-lg p-3 text-xs">
-          <div class="flex justify-between text-[10px] font-mono text-slate-400 mb-1"><span class="text-cyan-300 font-semibold">${escapeHtml(n.author)}</span><span>${new Date(n.created_at).toLocaleString()} • Synced</span></div>
+          <div class="flex justify-between text-[10px] font-mono text-slate-400 mb-1"><span class="text-cyan-300 font-semibold">${escapeHtml(n.author)}</span><span>${new Date(n.created_at).toLocaleString()} • ${n.synced_to_sentinel ? "Synced" : "Local Telemetry"}</span></div>
           <div class="text-slate-200">${escapeHtml(n.note)}</div>
         </div>`).join("") || `<div class="text-xs font-mono text-slate-500 py-2">No work notes logged yet.</div>`;
 
@@ -494,6 +500,48 @@
           </div>
         </div>
 
+        <!-- Dynamic Malware & URL Detonation Engine (Hybrid Analysis v2) -->
+        <div id="detonation-engine-card" class="bg-slate-950/90 border border-emerald-500/30 rounded-xl p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="text-xs font-cyber font-semibold text-emerald-300 uppercase tracking-wider">☣ Malware & URL Detonation Telemetry</span>
+              <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-400">Hybrid Analysis v2</span>
+            </div>
+            <span id="detonation-telemetry-status" class="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-slate-900 border border-slate-700 text-slate-400">Standby</span>
+          </div>
+
+          <!-- URL / Hash Detonation Controls -->
+          <div class="flex flex-wrap items-center gap-2">
+            <select id="detonation-artifact-type" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200 outline-none focus:border-emerald-500">
+              <option value="url">URL Detonation</option>
+              <option value="hash">SHA-256 / MD5 Lookup</option>
+            </select>
+            <input id="detonation-artifact-input" type="text" placeholder="Enter suspicious URL or cryptographic file hash..."
+              class="flex-1 min-w-[220px] bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-100 outline-none focus:border-emerald-500" />
+            <select id="detonation-env-id" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200 outline-none focus:border-emerald-500">
+              <option value="160">Win10 x64 (160)</option>
+              <option value="140">Win11 x64 (140)</option>
+              <option value="310">Ubuntu 20.04 (310)</option>
+            </select>
+            <button type="button" onclick="submitArtifactDetonation(this, '${inc.ticket_number}')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition">
+              Execute Detonation
+            </button>
+          </div>
+
+          <!-- Binary Sample Upload Controls -->
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+            <input id="detonation-sample-file" type="file" class="text-xs font-mono text-slate-400 file:mr-2.5 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-xs file:bg-slate-800 file:text-slate-200 hover:file:bg-slate-700" />
+            <button type="button" onclick="uploadSampleDetonation(this, '${inc.ticket_number}')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">
+              Analyze Binary Sample (&le;4MB)
+            </button>
+          </div>
+
+          <!-- Detonation Results Ledger -->
+          <div id="detonation-jobs-list" class="space-y-2 pt-1">
+            ${cachedJobs ? renderDetonationJobsHtml(cachedJobs, inc.ticket_number) : `<div class="text-xs font-mono text-slate-500">Querying detonation history...</div>`}
+          </div>
+        </div>
+
         <!-- Extracted Entities & Collapsible Raw Sentinel Data -->
         <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-4 space-y-2.5">
           <div class="flex items-center justify-between">
@@ -532,6 +580,229 @@
           </div>
         </div>
       `;
+    }
+
+    function setDetonationStatus(label, variant = "idle") {
+      const badge = document.getElementById("detonation-telemetry-status");
+      if (!badge) return;
+      const styles = {
+        idle: "bg-slate-900 border-slate-700 text-slate-400",
+        active: "bg-cyan-950/90 border-cyan-500/50 text-cyan-300 animate-pulse",
+        complete: "bg-emerald-950/90 border-emerald-500/50 text-emerald-300",
+        error: "bg-rose-950/90 border-rose-500/50 text-rose-300",
+      };
+      badge.textContent = label;
+      badge.className = `text-[10px] font-mono px-2.5 py-0.5 rounded-full border ${styles[variant] || styles.idle}`;
+    }
+
+    function prefillDetonationArtifact(artifactValue, artifactType = "url") {
+      const typeSelect = document.getElementById("detonation-artifact-type");
+      const inputEl = document.getElementById("detonation-artifact-input");
+      if (typeSelect) typeSelect.value = artifactType;
+      if (inputEl) {
+        inputEl.value = artifactValue;
+        inputEl.focus();
+      }
+      document.getElementById("detonation-engine-card")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+
+    function renderDetonationJobsHtml(jobs, ticketNumber) {
+      if (!jobs || !jobs.length) {
+        return `<div class="text-xs font-mono text-slate-500">No sandbox detonations recorded for ${escapeHtml(ticketNumber)}.</div>`;
+      }
+
+      return jobs.map(job => {
+        const verdictNorm = (job.verdict || "").toLowerCase();
+        const verdictBadgeCls =
+          verdictNorm === "malicious"
+            ? "bg-rose-950/90 border-rose-500/60 text-rose-300"
+            : verdictNorm === "suspicious"
+            ? "bg-amber-950/90 border-amber-500/60 text-amber-300"
+            : "bg-emerald-950/90 border-emerald-500/60 text-emerald-300";
+
+        const statusMarkup =
+          job.state === "SUCCESS"
+            ? `<span class="px-2 py-0.5 rounded border font-mono text-[10px] font-semibold ${verdictBadgeCls}">${escapeHtml((job.verdict || "VERIFIED").toUpperCase())} (${job.threat_score ?? "?"}/100)</span>`
+            : `<span class="px-2 py-0.5 rounded border border-cyan-500/40 bg-cyan-950/70 text-cyan-300 font-mono text-[10px] animate-pulse">${escapeHtml(job.state)}</span>`;
+
+        const reportAnchor = job.report_url
+          ? `<a href="${escapeHtml(job.report_url)}" target="_blank" rel="noopener" class="text-[11px] font-mono text-cyan-400 hover:underline">Telemetry Report ↗</a>`
+          : "";
+
+        let mitreList = [];
+        try {
+          mitreList = job.mitre_tags ? JSON.parse(job.mitre_tags) : [];
+        } catch {
+          mitreList = [];
+        }
+
+        const mitrePills = mitreList.length
+          ? `<div class="flex flex-wrap gap-1.5 pt-1.5">${mitreList.map(tid => `<span class="px-1.5 py-0.5 rounded bg-indigo-950/80 border border-indigo-500/40 text-indigo-200 font-mono text-[10px]">${escapeHtml(tid)}</span>`).join("")}</div>`
+          : "";
+
+        if ((job.state === "IN_QUEUE" || job.state === "IN_PROGRESS") && job.job_id && !activeDetonationPollers[job.job_id]) {
+          startDetonationPoller(job.job_id, ticketNumber);
+        }
+
+        return `
+          <div class="p-3 rounded-lg bg-slate-900/90 border border-slate-800 space-y-1">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="text-xs font-mono text-slate-200 break-all">
+                <span class="text-emerald-400 font-semibold">[${escapeHtml(job.artifact_type.toUpperCase())}]</span>
+                ${escapeHtml(job.artifact_value)}
+                ${job.vx_family ? `<span class="text-slate-400"> • Family: <strong class="text-rose-300">${escapeHtml(job.vx_family)}</strong></span>` : ""}
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                ${statusMarkup}
+                ${reportAnchor}
+              </div>
+            </div>
+            ${mitrePills}
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function loadDetonationHistory(ticketNumber) {
+      if (!ticketNumber) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/sandbox/ticket/${encodeURIComponent(ticketNumber)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        detonationJobsByTicket[ticketNumber] = data.jobs || [];
+        const activeInc = incidentsCache.find(i => i.incident_id === selectedIncidentId);
+        if (activeInc && activeInc.ticket_number === ticketNumber) {
+          const listEl = document.getElementById("detonation-jobs-list");
+          if (listEl) listEl.innerHTML = renderDetonationJobsHtml(detonationJobsByTicket[ticketNumber], ticketNumber);
+        }
+      } catch {}
+    }
+
+    async function submitArtifactDetonation(btn, ticketNumber) {
+      const artifactType = document.getElementById("detonation-artifact-type").value;
+      const artifactValue = document.getElementById("detonation-artifact-input").value.trim();
+      const environmentId = Number(document.getElementById("detonation-env-id").value);
+
+      if (!ticketNumber || !artifactValue) {
+        return showToast("Provide a target URL or cryptographic hash first.", "error");
+      }
+
+      setBtnLoading(btn, true, artifactType === "hash" ? "Querying..." : "Submitting...");
+      setDetonationStatus(artifactType === "hash" ? "Querying Threat Intel..." : "Dispatching URL...", "active");
+
+      try {
+        const res = await fetch(`${API_BASE}/api/sandbox/submit`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ticket_number: ticketNumber,
+            artifact_type: artifactType,
+            artifact_value: artifactValue,
+            environment_id: environmentId,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setDetonationStatus("Submission Error", "error");
+          return showToast(data.detail || "Detonation submission failed", "error");
+        }
+
+        if (data.state === "NOT_FOUND") {
+          setDetonationStatus("No Hash Match", "idle");
+          return showToast(data.message || "Hash not indexed in Hybrid Analysis.", "info");
+        }
+
+        document.getElementById("detonation-artifact-input").value = "";
+        setDetonationStatus(data.state === "SUCCESS" ? "Telemetry Ready" : data.state, data.state === "SUCCESS" ? "complete" : "active");
+        showToast(data.state === "SUCCESS" ? `Hash verdict retrieved: ${data.verdict}` : `Detonation queued (${data.job_id})`, "success");
+
+        await loadDetonationHistory(ticketNumber);
+        if (data.state === "SUCCESS") {
+          await loadIncidents();
+          if (selectedIncidentId) renderIncidentDetail(selectedIncidentId);
+        }
+      } catch (err) {
+        setDetonationStatus("Network Error", "error");
+        showToast(`Detonation network error: ${err.message}`, "error");
+      } finally {
+        setBtnLoading(btn, false);
+      }
+    }
+
+    async function uploadSampleDetonation(btn, ticketNumber) {
+      const fileInput = document.getElementById("detonation-sample-file");
+      if (!ticketNumber || !fileInput.files.length) {
+        return showToast("Select a binary or document sample (max 4MB).", "error");
+      }
+
+      const sampleFile = fileInput.files[0];
+      if (sampleFile.size > 4 * 1024 * 1024) {
+        return showToast("Sample exceeds 4MB serverless payload limit. Submit its SHA-256 hash instead.", "error");
+      }
+
+      const formData = new FormData();
+      formData.append("ticket_number", ticketNumber);
+      formData.append("environment_id", document.getElementById("detonation-env-id").value);
+      formData.append("file", sampleFile);
+
+      setBtnLoading(btn, true, "Analyzing...");
+      setDetonationStatus("Hashing & Uploading Sample...", "active");
+
+      try {
+        const res = await fetch(`${API_BASE}/api/sandbox/upload`, {
+          method: "POST",
+          body: formData,
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setDetonationStatus("Upload Error", "error");
+          return showToast(data.detail || "Sample detonation failed", "error");
+        }
+
+        fileInput.value = "";
+        setDetonationStatus(data.cached_hash ? "Instant Hash Match" : data.state, data.state === "SUCCESS" ? "complete" : "active");
+        showToast(data.cached_hash ? `Existing report matched (${data.verdict})` : `Sample queued for detonation (${data.job_id})`, "success");
+
+        await loadDetonationHistory(ticketNumber);
+        if (data.state === "SUCCESS") {
+          await loadIncidents();
+          if (selectedIncidentId) renderIncidentDetail(selectedIncidentId);
+        }
+      } catch (err) {
+        setDetonationStatus("Network Error", "error");
+        showToast(`Sample upload error: ${err.message}`, "error");
+      } finally {
+        setBtnLoading(btn, false);
+      }
+    }
+
+    function startDetonationPoller(jobId, ticketNumber) {
+      activeDetonationPollers[jobId] = setInterval(async () => {
+        try {
+          const res = await fetch(
+            `${API_BASE}/api/sandbox/status/${encodeURIComponent(jobId)}?ticket_number=${encodeURIComponent(ticketNumber)}`
+          );
+          if (!res.ok) return;
+          const data = await res.json();
+
+          if (data.state === "SUCCESS" || data.state === "ERROR") {
+            clearInterval(activeDetonationPollers[jobId]);
+            delete activeDetonationPollers[jobId];
+            setDetonationStatus(data.state === "SUCCESS" ? "Detonation Complete" : "Detonation Failed", data.state === "SUCCESS" ? "complete" : "error");
+            showToast(`Sandbox detonation ${data.state.toLowerCase()} for ${ticketNumber}`, data.state === "SUCCESS" ? "success" : "error");
+
+            await loadDetonationHistory(ticketNumber);
+            await loadIncidents();
+            const activeInc = incidentsCache.find(i => i.incident_id === selectedIncidentId);
+            if (activeInc && activeInc.ticket_number === ticketNumber) {
+              renderIncidentDetail(selectedIncidentId);
+              loadEntities(selectedIncidentId);
+            }
+          } else {
+            setDetonationStatus(data.state, "active");
+          }
+        } catch {}
+      }, 15000);
     }
 
     function renderPreviousOccurrencesHtml(data) {
@@ -716,7 +987,15 @@
         const data = await (await fetch(`${API_BASE}/api/incidents/${incId}/entities`)).json();
         const list = data.entities || [];
         countEl.textContent = `${list.length} entities`;
-        pillsEl.innerHTML = list.length ? list.map(e => `<span class="px-2 py-1 rounded-md bg-slate-900 border border-cyan-500/30 text-slate-200"><strong class="text-cyan-400">${escapeHtml(e.kind)}:</strong> ${escapeHtml(e.value)}</span>`).join("") : `<span class="text-slate-500">No entities mapped.</span>`;
+        pillsEl.innerHTML = list.length ? list.map(e => {
+          const kindLower = (e.kind || "").toLowerCase();
+          const isDetonatable = kindLower === "url" || kindLower === "filehash";
+          const detonateType = kindLower === "url" ? "url" : "hash";
+          const detonateBtn = isDetonatable && e.value
+            ? `<button type="button" data-val="${escapeHtml(e.value)}" data-type="${detonateType}" onclick="prefillDetonationArtifact(this.dataset.val, this.dataset.type)" class="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-[10px]" title="Load into Detonation Engine">⚡ Detonate</button>`
+            : "";
+          return `<span class="inline-flex items-center px-2 py-1 rounded-md bg-slate-900 border border-cyan-500/30 text-slate-200"><strong class="text-cyan-400 mr-1">${escapeHtml(e.kind)}:</strong> ${escapeHtml(e.value)}${detonateBtn}</span>`;
+        }).join("") : `<span class="text-slate-500">No entities mapped.</span>`;
       } catch { countEl.textContent = "Unavailable"; }
     }
 
@@ -788,7 +1067,6 @@
           return;
         }
 
-        // Update live progress text with KQL row counts before calling Gemini
         const logCount = (ctxData.entity_logs || []).length;
         const alertCount = (ctxData.related_alerts || []).length;
         aiLoadingStep = `Step 2/2: Collected ${logCount} KQL events & ${alertCount} related alerts — investigating with Gemini AI...`;
