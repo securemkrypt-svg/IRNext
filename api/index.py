@@ -22,7 +22,7 @@ from fastapi.responses import StreamingResponse
 
 load_dotenv()
 
-app = FastAPI(title="MKRYPT SOC Portfolio Engine", version="3.1.0")
+app = FastAPI(title="MKRYPT SOC Portfolio Engine", version="3.1.0",redirect_slashes=False)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -929,7 +929,7 @@ async def submit_artifact_sandbox(payload: SandboxSubmitRequest):
     now_iso = datetime.now(timezone.utc).isoformat()
     val = payload.artifact_value.strip()
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
+    async with httpx.AsyncClient(timeout=15.0,follow_redirects=True) as client:
         # 2. Normalize URL scheme
         if not val.lower().startswith(("http://", "https://")):
             val = f"https://{val}"
@@ -1055,7 +1055,7 @@ async def upload_file_sandbox(
 
     sha256_hex = hashlib.sha256(raw).hexdigest()
 
-    async with httpx.AsyncClient(timeout=20.0) as client:
+    async with httpx.AsyncClient(timeout=20.0,follow_redirects=True) as client:
         check = await client.post(f"{HA_BASE_URL}/search/hash", headers=_ha_headers(), data={"hash": sha256_hex})
         if check.status_code == 200 and check.json():
             top = check.json()[0]
@@ -1120,7 +1120,7 @@ async def poll_sandbox_job(job_id: str, ticket_number: Optional[str] = None):
     await ensure_db()
     now_iso = datetime.now(timezone.utc).isoformat()
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
+    async with httpx.AsyncClient(timeout=15.0,follow_redirects=True) as client:
         # Handle QuickScan URL jobs (prefixed with qs:)
         if job_id.startswith("qs:"):
             raw_id = job_id.split(":", 1)[1]
