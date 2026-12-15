@@ -40,7 +40,7 @@ WS_NAME = os.getenv("AZURE_WORKSPACE_NAME", "").strip()
 WS_ID = os.getenv("AZURE_WORKSPACE_ID", "").strip()
 GEMINI_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 VM_ADMIN_SECRET = os.getenv("VM_ADMIN_SECRET", "MKRYPT-OPS-2026").strip()
-HA_BASE_URL = "https://www.hybrid-analysis.com/api/v2"
+HA_BASE_URL = "https://hybrid-analysis.com/api/v2"
 HA_API_KEY = os.getenv("HYBRID_ANALYSIS_API_KEY", "").strip()
 
 TURSO_URL = os.getenv("TURSO_DATABASE_URL", "").strip().replace("libsql://", "https://").rstrip("/")
