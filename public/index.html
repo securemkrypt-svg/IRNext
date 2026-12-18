@@ -1,1267 +1,577 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MKRYPT | AI SOC Workbench</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <title>MKRYPT // IRNext SOC Platform</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.6.3/dist/chart.umd.min.js"></script>
-  <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Inter', 'sans-serif'],
-            cyber: ['Space Grotesk', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace'],
-          }
-        }
-      }
-    }
-  </script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
 </head>
-<body class="bg-slate-950 text-slate-100 font-sans min-h-screen antialiased">
+<body class="bg-slate-950 text-slate-100 h-screen overflow-hidden flex font-sans">
 
-  <!-- Toast Container -->
-  <div id="toast-container" class="fixed bottom-5 right-5 z-50 space-y-2 pointer-events-none"></div>
-
-  <!-- Top Navbar -->
-  <header class="border-b border-slate-800/90 bg-slate-900/90 backdrop-blur px-6 py-3 flex flex-wrap items-center justify-between gap-4 sticky top-0 z-30">
-    <div class="flex items-center gap-3">
-      <span class="h-2.5 w-2.5 rounded-full bg-cyan-400 shadow-[0_0_10px_#22d3ee]"></span>
-      <span class="font-cyber font-bold tracking-widest text-cyan-400 text-lg">MKRYPT</span>
-      <span class="text-[11px] font-mono bg-slate-800/90 border border-slate-700 px-2.5 py-0.5 rounded text-slate-300">SENTINEL-LAB // EAST ASIA</span>
+  <!-- LEFT COLLAPSIBLE SIDEBAR -->
+  <aside id="left-sidebar" class="w-64 shrink-0 bg-slate-900 border-r border-slate-800 flex flex-col transition-all duration-200">
+    <div class="h-14 px-3 flex items-center justify-between border-b border-slate-800">
+      <div class="flex items-center gap-2 overflow-hidden">
+        <span class="w-2.5 h-2.5 rounded-full bg-cyan-400 shrink-0"></span>
+        <span class="sidebar-label font-bold text-sm tracking-wider text-white whitespace-nowrap">MKRYPT // IRNext</span>
+      </div>
+      <button type="button" onclick="toggleSidebar()" class="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white" title="Collapse/Expand">☰</button>
     </div>
 
-    <nav class="flex flex-wrap items-center gap-2">
-      <button type="button" onclick="switchTab('workbench')" id="tab-workbench" class="px-4 py-1.5 rounded-lg text-xs font-cyber font-semibold bg-cyan-950/70 border border-cyan-500/50 text-cyan-300">SOC Incident Workbench</button>
-      <button type="button" onclick="switchTab('metrics')" id="tab-metrics" class="px-4 py-1.5 rounded-lg text-xs font-cyber font-semibold bg-slate-800/70 border border-slate-700 text-slate-300 hover:text-white">SOC Metrics & SLA</button>
-      <button type="button" onclick="switchTab('consoles')" id="tab-consoles" class="px-4 py-1.5 rounded-lg text-xs font-cyber font-semibold bg-slate-800/70 border border-slate-700 text-slate-300 hover:text-white">Azure & Live Consoles</button>
-      <button type="button" onclick="switchTab('kql')" id="tab-kql" class="px-4 py-1.5 rounded-lg text-xs font-cyber font-semibold bg-slate-800/70 border border-slate-700 text-slate-300 hover:text-white">KQL Hunt Sandbox</button>
+    <nav class="flex-1 overflow-y-auto p-2.5 space-y-4">
+      <div class="space-y-1">
+        <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">01 · Overview</div>
+        <button type="button" onclick="switchView('overview')" id="nav-overview" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-cyan-300 bg-cyan-950/60 border border-cyan-500/40" title="SOC Dashboard">
+          <span>📊</span><span class="sidebar-label truncate">SOC Dashboard</span>
+        </button>
+      </div>
+
+      <div class="space-y-1">
+        <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">02 · Work</div>
+        <button type="button" onclick="switchView('work')" id="nav-work" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-800" title="Investigate Alerts">
+          <span>🚨</span><span class="sidebar-label truncate">Investigate Alerts</span>
+        </button>
+      </div>
+
+      <div class="space-y-1">
+        <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">03 · Hunt &amp; Investigate</div>
+        <button type="button" onclick="switchView('hunt-ask')" id="nav-hunt-ask" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><span>✦</span><span class="sidebar-label truncate">Ask AI (RAG)</span></button>
+        <button type="button" onclick="switchView('hunt-saved')" id="nav-hunt-saved" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><span>🔖</span><span class="sidebar-label truncate">Saved Hunts</span></button>
+        <button type="button" onclick="switchView('hunt-kql')" id="nav-hunt-kql" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><span>🔎</span><span class="sidebar-label truncate">Hunt (KQL)</span></button>
+        <button type="button" onclick="switchView('hunt-builder')" id="nav-hunt-builder" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><span>⇄</span><span class="sidebar-label truncate">Query Builder</span></button>
+        <button type="button" onclick="switchView('hunt-360')" id="nav-hunt-360" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><span>🕸️</span><span class="sidebar-label truncate">Entity 360 Map</span></button>
+        <button type="button" onclick="switchView('hunt-ioc')" id="nav-hunt-ioc" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><span>🎯</span><span class="sidebar-label truncate">IOC Lookup</span></button>
+        <button type="button" onclick="switchView('hunt-cmdb')" id="nav-hunt-cmdb" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><span>🖥️</span><span class="sidebar-label truncate">CMDB Auto-Update</span></button>
+      </div>
+
+      <div class="space-y-1">
+        <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">04 · Detections</div>
+        <button type="button" onclick="switchView('det-apt')" id="nav-det-apt" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><span>🧬</span><span class="sidebar-label truncate">APT Signatures</span></button>
+        <button type="button" onclick="switchView('det-rules')" id="nav-det-rules" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><span>📜</span><span class="sidebar-label truncate">Alert Rules</span></button>
+      </div>
+
+      <div class="space-y-1">
+        <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">05 · Sandbox</div>
+        <button type="button" onclick="switchView('sandbox')" id="nav-sandbox" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-emerald-300 hover:bg-emerald-950/50">
+          <span>☣</span><span class="sidebar-label truncate">URL Submission</span>
+        </button>
+      </div>
     </nav>
+  </aside>
 
-    <div class="flex items-center gap-2.5">
-      <button type="button" onclick="openAnalystModal()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white transition">+ Register Analyst</button>
-      <span id="api-badge" class="text-[11px] font-mono px-3 py-1.5 rounded-full bg-rose-950/80 border border-rose-500/40 text-rose-300">● Connecting...</span>
-    </div>
-  </header>
+  <!-- MAIN WORKSPACE -->
+  <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
 
-  <!-- TAB 1: SOC INCIDENT WORKBENCH -->
-  <main id="view-workbench" class="p-5 max-w-[1650px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-5">
-    <!-- Left Queue with Filter Controls -->
-    <section class="lg:col-span-4 bg-slate-900/70 border border-slate-800 rounded-xl p-4 flex flex-col max-h-[85vh]">
-      <div class="pb-3 border-b border-slate-800 space-y-2.5">
-        <div class="flex items-center justify-between">
-          <div>
-            <h2 class="font-cyber font-semibold text-sm text-white">Sentinel Incident Queue</h2>
-            <p class="text-[11px] font-mono text-slate-400">Live SLA Clock & Bidirectional Sync</p>
-          </div>
-          <button type="button" onclick="loadIncidents()" class="px-2.5 py-1 rounded-lg text-xs font-mono bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200">↻ Refresh</button>
+    <!-- 01 · OVERVIEW -->
+    <main id="view-overview" class="flex-1 overflow-y-auto p-6 space-y-5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 class="text-xl font-bold text-white">SOC Operations Overview</h1>
+          <p class="text-xs text-slate-400 font-mono">Live Turso + Sentinel Telemetry</p>
         </div>
-
-        <!-- Queue Filter Bar -->
-        <div class="flex items-center gap-2">
-          <svg class="w-3.5 h-3.5 text-cyan-400 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"/></svg>
-          <select id="filter-status" onchange="renderIncidentList()" class="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[11px] font-mono text-slate-200 outline-none focus:border-cyan-500">
-            <option value="ALL">Status: All</option>
-            <option value="New">New</option>
-            <option value="Active">Active</option>
-            <option value="Closed">Closed</option>
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="ov-range" onchange="toggleCustomDateInputs()" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono">
+            <option value="24h">Last 24h</option>
+            <option value="7d" selected>Last 7 Days</option>
+            <option value="30d">Last 30 Days</option>
+            <option value="custom">Custom Range</option>
           </select>
-          <select id="filter-severity" onchange="renderIncidentList()" class="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[11px] font-mono text-slate-200 outline-none focus:border-cyan-500">
-            <option value="ALL">Severity: All</option>
-            <option value="High">High</option>
-            <option value="Medium">Medium</option>
-            <option value="Low">Low</option>
-          </select>
+          <input id="ov-from" type="date" class="hidden bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-mono" />
+          <input id="ov-to" type="date" class="hidden bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-mono" />
+          <button type="button" onclick="loadOverview()" class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold text-white">Apply Filter</button>
         </div>
       </div>
 
-      <div id="incident-list" class="mt-3 space-y-2.5 overflow-y-auto pr-1 text-sm text-slate-400">Loading Sentinel incidents...</div>
-    </section>
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4"><div class="text-xs text-slate-400">Open Alerts</div><div id="kpi-open" class="text-2xl font-bold text-cyan-300 mt-1">0</div></div>
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4"><div class="text-xs text-slate-400">Open Critical / High</div><div id="kpi-critical" class="text-2xl font-bold text-rose-400 mt-1">0</div></div>
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4"><div class="text-xs text-slate-400">Closed Incidents</div><div id="kpi-closed" class="text-2xl font-bold text-emerald-400 mt-1">0</div></div>
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4"><div class="text-xs text-slate-400">Total In Range</div><div id="kpi-total" class="text-2xl font-bold text-white mt-1">0</div></div>
+      </div>
 
-    <!-- Right Investigation Panel -->
-    <section class="lg:col-span-8 bg-slate-900/70 border border-slate-800 rounded-xl p-5 flex flex-col max-h-[85vh] overflow-y-auto">
-      <div id="incident-detail" class="text-sm text-slate-400 my-auto text-center py-16 font-mono">
-        Select an incident from the queue to begin investigation.
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4"><h3 class="text-xs font-mono uppercase text-slate-400 mb-3">Top Alerts</h3><canvas id="chart-top-alerts" height="200"></canvas></div>
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4"><h3 class="text-xs font-mono uppercase text-slate-400 mb-3">Top MITRE Tactics</h3><canvas id="chart-mitre" height="200"></canvas></div>
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4"><h3 class="text-xs font-mono uppercase text-slate-400 mb-3">Closed Status</h3><canvas id="chart-closed" height="200"></canvas></div>
       </div>
-    </section>
-  </main>
+    </main>
 
-  <!-- TAB 2: SOC METRICS & SLA -->
-  <main id="view-metrics" class="hidden p-6 max-w-7xl mx-auto space-y-6">
-    <div class="flex items-center justify-between">
-      <div>
-        <h2 class="text-xl font-cyber font-bold text-white">SOC Performance & SLA Telemetry</h2>
-        <p class="text-xs font-mono text-slate-400">Live MTTA, MTTI, MTTR & SLA Compliance</p>
+    <!-- 02 · WORK (INVESTIGATE ALERTS) -->
+    <main id="view-work" class="hidden flex-1 overflow-hidden flex">
+      <div class="w-80 shrink-0 border-r border-slate-800 bg-slate-900/50 flex flex-col">
+        <div class="p-3 border-b border-slate-800 flex items-center justify-between">
+          <span class="text-xs font-bold text-white">Sentinel Incident Queue</span>
+          <button type="button" onclick="loadIncidents()" class="text-xs text-cyan-400 hover:underline">↻ Refresh</button>
+        </div>
+        <div id="incident-list" class="flex-1 overflow-y-auto p-2 space-y-2"></div>
       </div>
-      <button type="button" onclick="loadMetrics()" class="px-3 py-1.5 rounded-lg text-xs font-mono bg-slate-800 hover:bg-slate-700 border border-slate-700">↻ Recalculate</button>
-    </div>
-    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4"><div class="text-xs font-mono text-slate-400 uppercase">MTTA</div><div id="kpi-mtta" class="text-2xl font-cyber font-bold text-cyan-400 mt-1">-- min</div></div>
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4"><div class="text-xs font-mono text-slate-400 uppercase">MTTI</div><div id="kpi-mtti" class="text-2xl font-cyber font-bold text-amber-400 mt-1">-- min</div></div>
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4"><div class="text-xs font-mono text-slate-400 uppercase">MTTR</div><div id="kpi-mttr" class="text-2xl font-cyber font-bold text-emerald-400 mt-1">-- min</div></div>
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4"><div class="text-xs font-mono text-slate-400 uppercase">SLA Compliance</div><div id="kpi-sla" class="text-2xl font-cyber font-bold text-indigo-400 mt-1">100%</div><div id="kpi-sla-sub" class="text-[11px] font-mono text-slate-500 mt-1">0 breaches</div></div>
-    </div>
-    <!-- Filter & Export Bar -->
-    <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-wrap items-end gap-3">
-      <div>
-        <label class="block text-[11px] font-mono text-slate-400 mb-1">Severity</label>
-        <select id="exp-severity" class="bg-slate-950 border border-slate-700 text-slate-200 text-xs font-mono rounded-lg px-3 py-2 outline-none focus:border-cyan-500">
-          <option value="ALL">All Severities</option>
-          <option value="High">High</option>
-          <option value="Medium">Medium</option>
-          <option value="Low">Low</option>
-          <option value="Informational">Informational</option>
-        </select>
+      <div id="incident-detail" class="flex-1 overflow-y-auto p-6 space-y-4">
+        <div class="text-sm text-slate-500">Select an incident from the queue to investigate.</div>
       </div>
-      <div>
-        <label class="block text-[11px] font-mono text-slate-400 mb-1">IR Stage</label>
-        <select id="exp-stage" class="bg-slate-950 border border-slate-700 text-slate-200 text-xs font-mono rounded-lg px-3 py-2 outline-none focus:border-cyan-500">
-          <option value="ALL">All Stages</option>
-          <option value="Assignment">Assignment</option>
-          <option value="Acknowledgement">Triage</option>
-          <option value="Containment">Containment</option>
-          <option value="Eradication">Eradication</option>
-          <option value="Resolution">Resolution</option>
-        </select>
-      </div>
-      <div>
-        <label class="block text-[11px] font-mono text-slate-400 mb-1">Assignee</label>
-        <input id="exp-assignee" type="text" placeholder="ALL or Analyst Name" class="bg-slate-950 border border-slate-700 text-slate-200 text-xs font-mono rounded-lg px-3 py-2 w-44 outline-none focus:border-cyan-500" />
-      </div>
-      <div>
-        <label class="block text-[11px] font-mono text-slate-400 mb-1">From Date & Time</label>
-        <input id="exp-from" type="datetime-local" class="bg-slate-950 border border-slate-700 text-slate-200 text-xs font-mono rounded-lg px-3 py-2 outline-none focus:border-cyan-500" />
-      </div>
-      <div>
-        <label class="block text-[11px] font-mono text-slate-400 mb-1">To Date & Time</label>
-        <input id="exp-to" type="datetime-local" class="bg-slate-950 border border-slate-700 text-slate-200 text-xs font-mono rounded-lg px-3 py-2 outline-none focus:border-cyan-500" />
-      </div>
-      <div class="flex gap-2 ml-auto">
-        <button type="button" onclick="downloadExport('csv')" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-4 py-2 rounded-lg transition">
-          ↓ Download CSV
-        </button>
-        <button type="button" onclick="downloadExport('json')" class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-4 py-2 rounded-lg transition">
-          ↓ Download JSON
-        </button>
-      </div>
-    </div>
+    </main>
 
-    <!-- Modern Infographics Grid -->
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-      <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
-        <h4 class="text-xs font-cyber font-semibold uppercase tracking-wider text-slate-400 mb-3">SLA Compliance</h4>
-        <div class="h-48"><canvas id="chart-sla"></canvas></div>
+    <!-- 03 · HUNT: ASK AI (RAG) -->
+    <main id="view-hunt-ask" class="hidden flex-1 overflow-y-auto p-6 max-w-4xl space-y-4">
+      <h2 class="text-lg font-bold text-white">Ask AI About Alerts &amp; Counts (RAG)</h2>
+      <div class="flex gap-2">
+        <input id="ask-input" type="text" placeholder="e.g., How many High severity alerts are in the database?" class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white" />
+        <button type="button" onclick="runAskRag()" class="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold">Ask AI</button>
       </div>
-      <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
-        <h4 class="text-xs font-cyber font-semibold uppercase tracking-wider text-slate-400 mb-3">Stage-Wise Latency (Mins)</h4>
-        <div class="h-48"><canvas id="chart-latency"></canvas></div>
-      </div>
-      <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
-        <h4 class="text-xs font-cyber font-semibold uppercase tracking-wider text-slate-400 mb-3">Severity Breakdown</h4>
-        <div class="h-48"><canvas id="chart-severity"></canvas></div>
-      </div>
-    </div>
+      <div id="ask-output" class="bg-slate-900 border border-slate-800 rounded-xl p-4 text-xs text-slate-200 whitespace-pre-wrap leading-relaxed">Ask a question above to query exact Turso counts + incident context.</div>
+    </main>
 
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto">
-      <table class="w-full text-left text-xs font-mono">
-        <thead class="text-slate-400 border-b border-slate-800">
-          <tr><th class="py-2 pr-3">Ticket</th><th class="py-2 pr-3">Severity</th><th class="py-2 pr-3">Assignee</th><th class="py-2 pr-3">Stage</th><th class="py-2 pr-3">Ack</th><th class="py-2 pr-3">Contain</th><th class="py-2 pr-3">Resolve</th><th class="py-2">SLA</th></tr>
-        </thead>
-        <tbody id="metrics-ledger" class="divide-y divide-slate-800/70 text-slate-300"></tbody>
-      </table>
-    </div>
-  </main>
+    <!-- 03 · HUNT: SAVED HUNTS -->
+    <main id="view-hunt-saved" class="hidden flex-1 overflow-y-auto p-6 max-w-5xl space-y-4">
+      <div class="flex items-center justify-between"><h2 class="text-lg font-bold text-white">Saved Hunts</h2><button type="button" onclick="loadSavedHunts()" class="text-xs text-cyan-400">↻ Refresh</button></div>
+      <div id="saved-hunts-list" class="space-y-3"></div>
+    </main>
 
-  <!-- TAB 3: AZURE & LIVE CONSOLES -->
-  <main id="view-consoles" class="hidden p-6 max-w-[1600px] mx-auto space-y-6">
-    <div id="vm-cards" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-        <div class="flex justify-between items-center mb-2"><h3 class="font-cyber font-semibold text-sm text-white">VM-1 // Ubuntu SOC Collector (ttyd)</h3><a id="link-linux" href="#" target="_blank" class="text-xs font-mono text-cyan-400 hover:underline">Fullscreen ↗</a></div>
-        <iframe id="frame-linux" class="w-full h-[460px] rounded-lg bg-black border border-slate-800"></iframe>
+    <!-- 03 · HUNT: KQL GENERATOR -->
+    <main id="view-hunt-kql" class="hidden flex-1 overflow-y-auto p-6 max-w-5xl space-y-4">
+      <h2 class="text-lg font-bold text-white">Hunt — KQL Generator &amp; Runner</h2>
+      <div class="flex gap-2">
+        <input id="kql-prompt" type="text" placeholder="Describe hunt: e.g., Failed RDP logons grouped by IP last 24h" class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white" />
+        <button type="button" onclick="generateKql()" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold">Generate KQL</button>
       </div>
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-        <div class="flex justify-between items-center mb-2"><h3 class="font-cyber font-semibold text-sm text-white">Win-Victim-01 // Windows Server 2022 (noVNC)</h3><a id="link-win" href="#" target="_blank" class="text-xs font-mono text-cyan-400 hover:underline">Fullscreen ↗</a></div>
-        <iframe id="frame-win" class="w-full h-[460px] rounded-lg bg-black border border-slate-800"></iframe>
+      <textarea id="kql-editor" rows="5" class="w-full bg-black border border-slate-800 rounded-lg p-3 font-mono text-xs text-emerald-300" placeholder="KQL query..."></textarea>
+      <div class="flex gap-2">
+        <button type="button" onclick="runKqlEditor()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold">Run KQL</button>
+        <input id="save-hunt-name" type="text" placeholder="Hunt Name..." class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs" />
+        <button type="button" onclick="saveCurrentHunt()" class="px-4 py-2 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold">Save Hunt</button>
       </div>
-    </div>
-  </main>
+      <pre id="kql-results" class="bg-slate-900 border border-slate-800 rounded-xl p-4 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-80"></pre>
+    </main>
 
-  <!-- TAB 4: KQL HUNT SANDBOX -->
-  <main id="view-kql" class="hidden p-6 max-w-6xl mx-auto space-y-4">
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
-      <div class="flex justify-between items-center">
-        <h2 class="font-cyber font-semibold text-white">Microsoft Sentinel KQL Hunt Sandbox</h2>
-        <button type="button" onclick="executeKql(this)" class="px-4 py-1.5 rounded-lg text-xs font-semibold bg-cyan-600 hover:bg-cyan-500 text-white">▶ Run KQL</button>
+    <!-- 03 · HUNT: SIEM QUERY BUILDER -->
+    <main id="view-hunt-builder" class="hidden flex-1 overflow-y-auto p-6 max-w-5xl space-y-4">
+      <h2 class="text-lg font-bold text-white">SIEM Query Builder (KQL ↔ SPL ↔ AQL)</h2>
+      <div class="flex gap-2 items-center">
+        <select id="qb-src" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono"><option>KQL</option><option>SPL</option><option>AQL</option></select>
+        <span class="text-slate-400">→</span>
+        <select id="qb-tgt" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono"><option>SPL</option><option>AQL</option><option>KQL</option></select>
+        <button type="button" onclick="translateQuery()" class="px-4 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold">Translate</button>
       </div>
-      <textarea id="kql-input" rows="4" class="w-full bg-slate-950 border border-slate-800 rounded-lg p-3 font-mono text-xs text-cyan-300">SecurityEvent | where TimeGenerated > ago(24h) | summarize Count=count() by EventID, Activity | top 15 by Count desc</textarea>
-      <pre id="kql-output" class="bg-slate-950 border border-slate-800 rounded-lg p-3 text-xs font-mono text-slate-300 overflow-x-auto max-h-96">Run a query to inspect live workspace telemetry...</pre>
-    </div>
-  </main>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <textarea id="qb-in" rows="8" class="bg-black border border-slate-800 rounded-lg p-3 font-mono text-xs text-slate-200" placeholder="Paste source query..."></textarea>
+        <textarea id="qb-out" rows="8" readonly class="bg-black border border-slate-800 rounded-lg p-3 font-mono text-xs text-emerald-300" placeholder="Translated query appears here..."></textarea>
+      </div>
+    </main>
 
-  <!-- MODAL: REGISTER ANALYST -->
-  <div id="analyst-modal" class="hidden fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
-    <div class="bg-slate-900 border border-slate-700 rounded-xl max-w-md w-full p-5 space-y-4">
-      <div class="flex justify-between items-center"><h3 class="font-cyber font-semibold text-white">Register Local SOC Analyst</h3><button type="button" onclick="closeAnalystModal()" class="text-slate-400 hover:text-white">✕</button></div>
-      <p class="text-xs text-slate-400">Stored in Turso (libSQL) without requiring Entra ID / Active Directory.</p>
-      <div class="space-y-3">
-        <input id="reg-name" type="text" placeholder="Full Name" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm" />
-        <input id="reg-email" type="email" placeholder="SOC Email" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm" />
-        <select id="reg-role" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm"><option value="L1 Triage Analyst">L1 Triage Analyst</option><option value="L2 Incident Responder" selected>L2 Incident Responder</option><option value="L3 Threat Hunter">L3 Threat Hunter</option><option value="SOC Lead">SOC Lead</option></select>
+    <!-- 03 · HUNT: ENTITY 360 MAP -->
+    <main id="view-hunt-360" class="hidden flex-1 overflow-y-auto p-6 space-y-4">
+      <h2 class="text-lg font-bold text-white">Entity 360 Correlation Map</h2>
+      <div class="flex gap-2 max-w-xl">
+        <input id="e360-input" type="text" placeholder="IP, Host, or Account (e.g., Win-Victim-01)" class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono" />
+        <button type="button" onclick="loadEntity360()" class="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold">Map Entity</button>
       </div>
-      <div class="flex justify-end gap-2 pt-2">
-        <button type="button" onclick="closeAnalystModal()" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800 text-slate-300">Cancel</button>
-        <button type="button" onclick="submitAnalystRegistration(this)" class="px-4 py-1.5 text-xs font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white">Save Analyst</button>
+      <div id="cy-container" class="h-[460px] bg-slate-900 border border-slate-800 rounded-xl"></div>
+    </main>
+
+    <!-- 03 · HUNT: IOC LOOKUP -->
+    <main id="view-hunt-ioc" class="hidden flex-1 overflow-y-auto p-6 max-w-5xl space-y-4">
+      <h2 class="text-lg font-bold text-white">IOC Lookup &amp; Repeat Offenders</h2>
+      <div class="flex flex-wrap gap-2">
+        <select id="ioc-kind" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs"><option value="ALL">All Kinds</option><option>Ip</option><option>Host</option><option>Account</option><option>Url</option><option>FileHash</option></select>
+        <input id="ioc-q" type="text" placeholder="Search value..." class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono" />
+        <input id="ioc-min" type="number" min="1" value="1" class="w-20 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs" />
+        <button type="button" onclick="loadIocs()" class="px-4 py-1.5 rounded-lg bg-cyan-600 text-xs font-semibold">Filter IOCs</button>
       </div>
-    </div>
+      <div id="ioc-table" class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden"></div>
+    </main>
+
+    <!-- 03 · HUNT: CMDB AUTO-UPDATE -->
+    <main id="view-hunt-cmdb" class="hidden flex-1 overflow-y-auto p-6 max-w-5xl space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-lg font-bold text-white">CMDB Asset Inventory (Auto-Sync)</h2>
+        <button type="button" onclick="syncCmdb()" class="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold">↻ Sync from Sentinel Heartbeat</button>
+      </div>
+      <div id="cmdb-table" class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden"></div>
+    </main>
+
+    <!-- 04 · DETECTIONS: APT SIGNATURES -->
+    <main id="view-det-apt" class="hidden flex-1 overflow-y-auto p-6 max-w-5xl space-y-4">
+      <div class="flex items-center justify-between"><h2 class="text-lg font-bold text-white">Matching Signatures &amp; APT Groups</h2><button type="button" onclick="loadAptSignatures()" class="text-xs text-cyan-400">↻ Refresh</button></div>
+      <div id="apt-list" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+    </main>
+
+    <!-- 04 · DETECTIONS: ALERT RULES -->
+    <main id="view-det-rules" class="hidden flex-1 overflow-y-auto p-6 max-w-5xl space-y-4">
+      <div class="flex items-center justify-between"><h2 class="text-lg font-bold text-white">Sentinel Alert Rules &amp; Logic</h2><button type="button" onclick="loadAlertRules()" class="text-xs text-cyan-400">↻ Refresh</button></div>
+      <div id="rules-warning" class="hidden p-3 rounded-lg bg-amber-950/60 border border-amber-500/40 text-xs text-amber-200"></div>
+      <div id="rules-list" class="space-y-3"></div>
+    </main>
+
+    <!-- 05 · SANDBOX -->
+    <main id="view-sandbox" class="hidden flex-1 overflow-y-auto p-6 max-w-5xl space-y-5">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+        <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+          <div><h2 class="font-bold text-lg text-white">URL &amp; Malware Detonation Sandbox</h2><p class="text-xs font-mono text-slate-400">Hybrid Analysis v2 QuickScan • Case-Linked RAG</p></div>
+          <span id="sb-status" class="text-[11px] font-mono px-3 py-1 rounded-full bg-slate-950 border border-slate-700 text-slate-400">Standby</span>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <input id="sb-ticket" type="text" placeholder="Ticket (e.g., INC-04406)" class="w-40 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono" />
+          <select id="sb-type" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono"><option value="url">URL QuickScan</option><option value="hash">SHA-256 / MD5</option></select>
+          <input id="sb-input" type="text" placeholder="[https://example.com](https://example.com) or hash..." class="flex-1 min-w-[240px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono" />
+          <button type="button" onclick="submitSandbox()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white">Execute Scan</button>
+        </div>
+        <div id="sb-jobs" class="space-y-2 text-xs font-mono text-slate-400">Submit a URL or hash above to view results.</div>
+      </div>
+    </main>
   </div>
 
-  <!-- MODAL: STAGE TRANSITION -->
-  <div id="stage-modal" class="hidden fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4">
-    <div class="bg-slate-900 border border-cyan-500/40 rounded-xl max-w-lg w-full p-5 space-y-4">
-      <h3 class="font-cyber font-bold text-cyan-400 text-base">Transition IR Phase → <span id="modal-stage-name"></span></h3>
-      <div id="modal-resolution-fields" class="hidden grid grid-cols-2 gap-3">
-        <select id="modal-classification" class="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white">
-          <option value="TruePositive">TruePositive</option>
-          <option value="BenignPositive">BenignPositive</option>
-          <option value="FalsePositive">FalsePositive</option>
-        </select>
-        <select id="modal-reason" class="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white">
-          <option value="SuspiciousActivity">SuspiciousActivity</option>
-          <option value="SuspiciousButExpected">SuspiciousButExpected</option>
-          <option value="IncorrectAlertLogic">IncorrectAlertLogic</option>
-        </select>
-      </div>
-      <div>
-        <label class="block text-[11px] font-mono uppercase text-cyan-300 mb-1">Mandatory Phase Justification</label>
-        <textarea id="modal-justification" rows="3" placeholder="Document evidence, containment actions, or resolution rationale..." class="w-full bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-xs text-white"></textarea>
-      </div>
-      <div class="flex justify-end gap-2">
-        <button type="button" onclick="closeStageModal()" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800 text-slate-300">Cancel</button>
-        <button type="button" onclick="confirmStageTransition(this)" class="px-4 py-1.5 text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white">Sync to Sentinel</button>
-      </div>
-    </div>
-  </div>
+  <!-- TOAST -->
+  <div id="toast" class="hidden fixed bottom-4 right-4 px-4 py-2.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white shadow-xl z-50"></div>
 
   <script>
-    const API_BASE = ""; // Relative path for Vercel Full-Stack
-    const LINUX_TTYD_URL = "https://YOUR-VM1-LINUX-TUNNEL.trycloudflare.com";
-    const WIN_NOVNC_URL = "https://charger-extended-moisture-admissions.trycloudflare.com/vnc.html?autoconnect=true&resize=scale&password=WinUser1";
+    let incidentsCache = [];
+    let selectedIncId = null;
+    let charts = {};
+    let cyInstance = null;
 
-    const IR_STAGES = ["Assignment", "Acknowledgement", "Containment", "Eradication", "Resolution"];
-    const SPINNER_SVG = `<svg class="animate-spin inline-block h-3.5 w-3.5 mr-1.5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg>`;
-
-    let incidentsCache = [], analystsCache = [], selectedIncidentId = null, pendingStage = null;
-    let aiLoadingIncidentId = null, aiLoadingStep = "", aiPanelOpen = true, aiErrorByIncident = {}, prevOccByIncident = {}, structuredTriageByIncident = {};
-    let detonationJobsByTicket = {}, activeDetonationPollers = {};
-
-    document.getElementById("frame-linux").src = LINUX_TTYD_URL; document.getElementById("link-linux").href = LINUX_TTYD_URL;
-    document.getElementById("frame-win").src = WIN_NOVNC_URL; document.getElementById("link-win").href = WIN_NOVNC_URL;
-
-    function escapeHtml(str) {
-      return String(str ?? "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
-    }
-
-    function showToast(msg, type = "info") {
-      const colors = type === "error" ? "bg-rose-950 border-rose-500/60 text-rose-200" : type === "success" ? "bg-emerald-950 border-emerald-500/60 text-emerald-200" : "bg-slate-900 border-cyan-500/60 text-cyan-200";
-      const el = document.createElement("div");
-      el.className = `pointer-events-auto px-4 py-2.5 rounded-xl border text-xs font-mono shadow-lg ${colors}`;
+    function showToast(msg, isErr = false) {
+      const el = document.getElementById("toast");
       el.textContent = msg;
-      document.getElementById("toast-container").appendChild(el);
-      setTimeout(() => el.remove(), 4000);
+      el.className = `fixed bottom-4 right-4 px-4 py-2.5 rounded-lg border text-xs shadow-xl z-50 ${isErr ? "bg-rose-950 border-rose-500/60 text-rose-200" : "bg-slate-900 border-emerald-500/50 text-emerald-200"}`;
+      setTimeout(() => el.classList.add("hidden"), 4500);
     }
 
-    function setBtnLoading(btn, isLoading, text = "Working...") {
-      if (!btn) return;
-      if (isLoading) { btn.dataset.orig = btn.innerHTML; btn.disabled = true; btn.classList.add("opacity-75", "cursor-not-allowed"); btn.innerHTML = `${SPINNER_SVG}${text}`; }
-      else { btn.disabled = false; btn.classList.remove("opacity-75", "cursor-not-allowed"); btn.innerHTML = btn.dataset.orig || btn.innerHTML; }
+    function escapeHtml(s) {
+      return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     }
 
-    function switchTab(tab) {
-      ["workbench", "metrics", "consoles", "kql"].forEach(t => {
-        document.getElementById(`view-${t}`).classList.toggle("hidden", t !== tab);
-        document.getElementById(`tab-${t}`).className = t === tab ? "px-4 py-1.5 rounded-lg text-xs font-cyber font-semibold bg-cyan-950/70 border border-cyan-500/50 text-cyan-300" : "px-4 py-1.5 rounded-lg text-xs font-cyber font-semibold bg-slate-800/70 border border-slate-700 text-slate-300 hover:text-white";
+    function toggleSidebar() {
+      const aside = document.getElementById("left-sidebar");
+      const collapsed = aside.classList.toggle("w-16");
+      aside.classList.toggle("w-64", !collapsed);
+      document.querySelectorAll(".sidebar-label").forEach(el => el.classList.toggle("hidden", collapsed));
+    }
+
+    function switchView(v) {
+      document.querySelectorAll("main[id^='view-']").forEach(m => m.classList.toggle("hidden", m.id !== `view-${v}`));
+      document.querySelectorAll(".nav-item").forEach(b => {
+        const active = b.id === `nav-${v}`;
+        b.className = active
+          ? "nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-cyan-300 bg-cyan-950/60 border border-cyan-500/40"
+          : "nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800";
       });
-      if (tab === "metrics") loadMetrics();
-      if (tab === "consoles") loadTopology();
+      if (v === "overview") loadOverview();
+      if (v === "work") loadIncidents();
+      if (v === "hunt-saved") loadSavedHunts();
+      if (v === "hunt-ioc") loadIocs();
+      if (v === "hunt-cmdb") loadCmdb();
+      if (v === "det-apt") loadAptSignatures();
+      if (v === "det-rules") loadAlertRules();
     }
 
-    async function checkHealth() {
-      const badge = document.getElementById("api-badge");
+    function toggleCustomDateInputs() {
+      const isCustom = document.getElementById("ov-range").value === "custom";
+      document.getElementById("ov-from").classList.toggle("hidden", !isCustom);
+      document.getElementById("ov-to").classList.toggle("hidden", !isCustom);
+    }
+
+    async function safeJsonFetch(url, opts = {}) {
+      const res = await fetch(url, opts);
+      const txt = await res.text();
+      let data = {};
+      try { data = JSON.parse(txt); } catch { data = { detail: txt || res.statusText }; }
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    }
+
+    // --- 01 · OVERVIEW ---
+    async function loadOverview() {
       try {
-        const res = await fetch(`${API_BASE}/api/health`);
-        if (!res.ok) throw new Error();
-        const d = await res.json();
-        badge.textContent = `● SOC API Online (${d.resource_group})`;
-        badge.className = "text-[11px] font-mono px-3 py-1.5 rounded-full bg-emerald-950/80 border border-emerald-500/40 text-emerald-300";
-      } catch {
-        badge.textContent = "● SOC API Offline";
-        badge.className = "text-[11px] font-mono px-3 py-1.5 rounded-full bg-rose-950/80 border border-rose-500/40 text-rose-300";
-      }
+        const range = document.getElementById("ov-range").value;
+        let url = `/api/dashboard/overview?range=${encodeURIComponent(range)}`;
+        if (range === "custom") {
+          const f = document.getElementById("ov-from").value, t = document.getElementById("ov-to").value;
+          if (!f || !t) return showToast("Select both start and end dates", true);
+          url += `&from_date=${encodeURIComponent(f)}&to_date=${encodeURIComponent(t)}`;
+        }
+        const d = await safeJsonFetch(url);
+        document.getElementById("kpi-open").textContent = d.open_alerts;
+        document.getElementById("kpi-critical").textContent = d.open_critical;
+        document.getElementById("kpi-closed").textContent = d.closed_count;
+        document.getElementById("kpi-total").textContent = d.total_incidents;
+
+        const draw = (id, type, labels, vals, colors) => {
+          if (charts[id]) charts[id].destroy();
+          charts[id] = new Chart(document.getElementById(id), {
+            type,
+            data: { labels, datasets: [{ data: vals, backgroundColor: colors, borderWidth: 0 }] },
+            options: { plugins: { legend: { labels: { color: "#cbd5e1", font: { size: 10 } } } }, scales: type === "doughnut" ? {} : { x: { ticks: { color: "#94a3b8" } }, y: { ticks: { color: "#94a3b8" } } } }
+          });
+        };
+        draw("chart-top-alerts", "bar", d.top_alerts.map(x => x.title.slice(0, 22)), d.top_alerts.map(x => x.count), "#06b6d4");
+        draw("chart-mitre", "bar", d.top_mitre.map(x => x.tactic), d.top_mitre.map(x => x.count), "#818cf8");
+        draw("chart-closed", "doughnut", Object.keys(d.closed_status), Object.values(d.closed_status), ["#f43f5e", "#f59e0b", "#10b981", "#64748b"]);
+      } catch (e) { showToast(e.message, true); }
     }
 
-    async function loadAnalysts() {
-      try { analystsCache = await (await fetch(`${API_BASE}/api/analysts`)).json(); }
-      catch { analystsCache = [{ id: "bin", name: "T1-Triage-Bin", role: "Queue" }]; }
+    // --- 02 · WORK (NON-BLOCKING SYNC ICONS) ---
+    function syncIconHtml(status, errMsg) {
+      if (status === 1) return `<span title="Synced to Sentinel" class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-950 border border-emerald-500/40 text-emerald-300">☁✓</span>`;
+      if (status === -1) return `<span title="${escapeHtml(errMsg || "Sync failed")}" class="text-[10px] px-1.5 py-0.5 rounded bg-rose-950 border border-rose-500/40 text-rose-300">⚠</span>`;
+      return `<span title="Syncing to Sentinel in background..." class="text-[10px] px-1.5 py-0.5 rounded bg-amber-950 border border-amber-500/40 text-amber-300 animate-pulse">⏳</span>`;
     }
 
-    function openAnalystModal() { document.getElementById("analyst-modal").classList.remove("hidden"); }
-    function closeAnalystModal() { document.getElementById("analyst-modal").classList.add("hidden"); }
-
-    async function submitAnalystRegistration(btn) {
-      const name = document.getElementById("reg-name").value.trim(), email = document.getElementById("reg-email").value.trim(), role = document.getElementById("reg-role").value;
-      if (!name || !email) return showToast("Enter both name and email.", "error");
-      setBtnLoading(btn, true, "Saving...");
-      try {
-        const res = await fetch(`${API_BASE}/api/analysts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, email, role }) });
-        if (!res.ok) return showToast((await res.json()).detail || "Failed", "error");
-        showToast(`Registered ${name}`, "success");
-        closeAnalystModal(); await loadAnalysts(); if (selectedIncidentId) renderIncidentDetail(selectedIncidentId);
-      } finally { setBtnLoading(btn, false); }
+    function parseMarkdownReportToStructured(md) {
+      if (!md) return null;
+      const vm = md.match(/\*\*Verdict:\*\*\s*([^\n(]+?)(?:\s*\(([^)]+)\s*Confidence\))?\s*(?:\n|$)/i);
+      const sm = md.match(/\*\*Summary:\*\*\s*([\s\S]*?)(?=\n\s*\*\*[A-Z]|$)/i);
+      if (!vm && !sm) return null;
+      const tm = md.match(/\*\*Previous Occurrences & Trend:\*\*\s*([\s\S]*?)(?=\n\s*\*\*[A-Z]|$)/i);
+      const mm = md.match(/\*\*MITRE ATT&CK:\*\*\s*([^\n]+)/i);
+      const km = md.match(/```(?:kql)?\s*([\s\S]*?)```/i);
+      return { verdict: vm ? vm[1].trim() : "Needs Investigation", confidence: vm && vm[2] ? vm[2].trim() : "Medium", summary: sm ? sm[1].trim() : md, trend: tm ? tm[1].trim() : "", tactics: mm ? mm[1].split(",").map(s => s.trim()) : [], kql: km ? km[1].trim() : "" };
     }
 
-    function formatSlaBadge(createdUtc, slaMins, status) {
-      if (status === "Closed") return `<span class="px-2 py-0.5 rounded font-mono bg-emerald-950 text-emerald-300 border border-emerald-700/50 text-[10px]">CLOSED</span>`;
-      const rem = slaMins - Math.floor((Date.now() - new Date(createdUtc).getTime()) / 60000);
-      return rem < 0 ? `<span class="px-2 py-0.5 rounded font-mono bg-rose-950 text-rose-300 border border-rose-700/50 text-[10px]">SLA BREACHED (${Math.abs(rem)}m)</span>` : `<span class="px-2 py-0.5 rounded font-mono bg-cyan-950 text-cyan-300 border border-cyan-700/50 text-[10px]">SLA: ${rem}m left</span>`;
+    function renderAiCard(raw) {
+      const r = parseMarkdownReportToStructured(raw);
+      if (!r) return `<div class="text-xs text-slate-400">No AI triage report generated yet.</div>`;
+      return `
+        <div class="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5 text-xs">
+          <div class="flex items-center gap-2"><span class="px-2.5 py-0.5 rounded bg-rose-950 border border-rose-500/40 text-rose-300 font-bold">${escapeHtml(r.verdict)}</span><span class="text-slate-400">${escapeHtml(r.confidence)} Confidence</span></div>
+          <p class="text-slate-200 leading-relaxed">${escapeHtml(r.summary)}</p>
+          ${r.trend ? `<p class="text-amber-300/90 font-mono text-[11px]">Trend: ${escapeHtml(r.trend)}</p>` : ""}
+          ${r.kql ? `<pre class="p-2.5 rounded bg-black border border-slate-800 text-emerald-300 font-mono text-[11px] overflow-x-auto">${escapeHtml(r.kql)}</pre>` : ""}
+        </div>`;
     }
 
     async function loadIncidents() {
       try {
-        incidentsCache = await (await fetch(`${API_BASE}/api/incidents`)).json();
-        renderIncidentList();
-      } catch {
-        document.getElementById("incident-list").innerHTML = `<div class="p-4 text-rose-400 text-xs font-mono">Failed to load incidents.</div>`;
-      }
-    }
-
-    function renderIncidentList() {
-      const listEl = document.getElementById("incident-list");
-      const fStatus = document.getElementById("filter-status").value;
-      const fSev = document.getElementById("filter-severity").value;
-      const filtered = incidentsCache.filter(i => (fStatus === "ALL" || i.sentinel_status === fStatus) && (fSev === "ALL" || i.severity === fSev));
-      if (!filtered.length) return listEl.innerHTML = `<div class="p-4 text-center text-slate-500 text-xs font-mono">No incidents match filter.</div>`;
-
-      listEl.innerHTML = filtered.map(inc => `
-        <div onclick="selectIncident('${inc.incident_id}')" class="cursor-pointer border ${selectedIncidentId === inc.incident_id ? "border-cyan-500 bg-slate-800/90" : "border-slate-800 bg-slate-950/70 hover:border-slate-700"} rounded-xl p-3 transition space-y-1.5">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-[11px] font-mono text-cyan-400 font-semibold">${inc.ticket_number}</span>
-            ${formatSlaBadge(inc.created_time, inc.sla_minutes, inc.sentinel_status)}
-            <span class="text-[10px] font-mono px-1.5 py-0.5 rounded border ${inc.severity === "High" ? "text-rose-400 border-rose-500/40" : "text-amber-300 border-amber-500/40"}">${inc.severity}</span>
-          </div>
-          <div class="font-medium text-white text-xs leading-snug">${escapeHtml(inc.title)}</div>
-          <div class="flex items-center justify-between text-[10px] font-mono text-slate-400 pt-1">
-            <span>Assignee: <span class="text-slate-200">${escapeHtml(inc.assigned_to)}</span></span>
-            <span>${new Date(inc.created_time).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
-          </div>
-        </div>`).join("");
+        incidentsCache = await safeJsonFetch("/api/incidents");
+        const list = document.getElementById("incident-list");
+        list.innerHTML = incidentsCache.map(inc => `
+          <button type="button" onclick="selectIncident('${inc.incident_id}')" class="w-full text-left p-2.5 rounded-lg border ${selectedIncId === inc.incident_id ? "bg-cyan-950/50 border-cyan-500/60" : "bg-slate-950 border-slate-800 hover:border-slate-700"}">
+            <div class="flex justify-between text-[11px] font-mono"><span class="text-cyan-400">${escapeHtml(inc.ticket_number)}</span><span class="text-rose-400">${escapeHtml(inc.severity)}</span></div>
+            <div class="text-xs font-medium text-white truncate mt-1">${escapeHtml(inc.title)}</div>
+          </button>`).join("");
+        if (!selectedIncId && incidentsCache.length) selectIncident(incidentsCache[0].incident_id);
+        else if (selectedIncId) selectIncident(selectedIncId);
+      } catch (e) { showToast(e.message, true); }
     }
 
     function selectIncident(incId) {
-      selectedIncidentId = incId;
-      const inc = incidentsCache.find(i => i.incident_id === incId);
-      renderIncidentList();
-      renderIncidentDetail(incId);
-      loadEntities(incId);
-      loadPreviousOccurrences(incId);
-      if (inc?.ticket_number) {
-        loadDetonationHistory(inc.ticket_number);
-      }
-    }
-
-    function renderIncidentDetail(incId) {
+      selectedIncId = incId;
       const inc = incidentsCache.find(i => i.incident_id === incId);
       if (!inc) return;
-      const detailEl = document.getElementById("incident-detail");
-      const isAssignedLocked = inc.assigned_to && inc.assigned_to !== "T1-Triage-Bin";
-      const nextStageIdx = Math.min(IR_STAGES.indexOf(inc.ir_stage) + 1, IR_STAGES.length - 1);
-      const nextStage = IR_STAGES[nextStageIdx];
-      const aiErr = aiErrorByIncident[incId];
-      const isAiLoading = aiLoadingIncidentId === incId;
-      const cachedJobs = detonationJobsByTicket[inc.ticket_number];
-
-      const analystOptions = analystsCache.map(a => `<option value="${escapeHtml(a.name)}" ${a.name === inc.assigned_to ? "selected" : ""}>${escapeHtml(a.name)} (${escapeHtml(a.role)})</option>`).join("");
-      const stageStepsHtml = IR_STAGES.map((st, idx) => {
-        const done = inc.ir_timestamps?.[st];
-        const isCurrent = st === inc.ir_stage;
-        const cls = isCurrent ? "border-cyan-400 bg-cyan-950/60 text-cyan-200" : done ? "border-emerald-700/60 bg-emerald-950/40 text-emerald-300" : "border-slate-800 bg-slate-950/70 text-slate-400 hover:border-slate-600";
-        return `<button type="button" onclick="openStageModal('${st}')" class="flex-1 min-w-[110px] text-left p-2.5 rounded-lg border transition ${cls}">
-          <div class="text-[11px] font-cyber font-semibold">${idx + 1}. ${st}</div>
-          <div class="text-[10px] font-mono opacity-75 mt-0.5">${done ? new Date(done).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : (st === nextStage ? "Next Step" : "Pending")}</div>
-        </button>`;
-      }).join("");
-
       const notesHtml = (inc.work_notes || []).map(n => `
-        <div class="bg-slate-950/80 border border-slate-800/80 rounded-lg p-3 text-xs">
-          <div class="flex justify-between text-[10px] font-mono text-slate-400 mb-1"><span class="text-cyan-300 font-semibold">${escapeHtml(n.author)}</span><span>${new Date(n.created_at).toLocaleString()} • ${n.synced_to_sentinel ? "Synced" : "Local Telemetry"}</span></div>
-          <div class="text-slate-200">${escapeHtml(n.note)}</div>
-        </div>`).join("") || `<div class="text-xs font-mono text-slate-500 py-2">No work notes logged yet.</div>`;
+        <div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-xs flex items-start justify-between gap-2">
+          <div><span class="font-bold text-cyan-300">${escapeHtml(n.author)}</span>: <span class="text-slate-200">${escapeHtml(n.note)}</span></div>
+          ${syncIconHtml(n.synced_to_sentinel, n.sync_error)}
+        </div>`).join("") || `<div class="text-xs text-slate-500">No work notes yet.</div>`;
 
-      detailEl.className = "text-left space-y-4";
-      detailEl.innerHTML = `
-        <!-- Top Header: Badges, Sentinel/Defender Icons, Assign-Once Selector & Compact Action Cluster -->
-        <div class="border-b border-slate-800 pb-4 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="text-xs font-mono font-bold text-cyan-400">${inc.ticket_number}</span>
-              <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-200">${inc.severity}</span>
-              <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800/80 text-slate-300">Sentinel: ${inc.sentinel_status}</span>
-              ${formatSlaBadge(inc.created_time, inc.sla_minutes, inc.sentinel_status)}
-              <!-- Open in Sentinel & Defender XDR Icon Links -->
-              <a href="${inc.incident_url}" target="_blank" title="Open Alert in Microsoft Sentinel" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono bg-sky-500/15 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40">
-                <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg> Sentinel ↗
-              </a>
-              <a href="https://security.microsoft.com/incidents" target="_blank" title="Open in Microsoft Defender XDR" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/40">
-                <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg> Defender ↗
-              </a>
-            </div>
-
-            <!-- Modern Assign-Once Selector -->
-            <div class="flex items-center gap-2">
-              <div class="relative flex items-center">
-                <span class="absolute left-2.5 h-5 w-5 rounded-full ${isAssignedLocked ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40" : "bg-cyan-500/20 text-cyan-300 border-cyan-500/40"} border flex items-center justify-center text-[10px] font-bold pointer-events-none">
-                  ${(inc.assigned_to || "T")[0].toUpperCase()}
-                </span>
-                <select id="ir-assignee" onchange="assignOnce(this, '${incId}')" ${isAssignedLocked ? "disabled" : ""}
-                  class="appearance-none bg-slate-950 border ${isAssignedLocked ? "border-emerald-500/40 opacity-80 cursor-not-allowed" : "border-slate-700 hover:border-cyan-400 cursor-pointer"} rounded-xl pl-9 pr-8 py-1.5 text-xs font-medium text-slate-100 outline-none">
-                  ${analystOptions}
-                </select>
-                <span class="absolute right-2.5 text-slate-400 text-[10px] pointer-events-none">${isAssignedLocked ? "🔒" : "▾"}</span>
-              </div>
-            </div>
+      document.getElementById("incident-detail").innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span class="text-xs font-mono text-cyan-400">${escapeHtml(inc.ticket_number)} • ${escapeHtml(inc.severity)}</span>
+            <h2 class="text-lg font-bold text-white">${escapeHtml(inc.title)}</h2>
           </div>
-
-          <!-- Title Row + Compact Right-Aligned Action Buttons -->
-          <div class="flex flex-wrap items-start justify-between gap-4">
-            <div class="space-y-1 flex-1 min-w-[260px]">
-              <h2 class="text-lg font-cyber font-bold text-white leading-tight">${escapeHtml(inc.title)}</h2>
-              <p class="text-xs text-slate-400">${escapeHtml(inc.description || "No description provided.")} • <span class="font-mono text-slate-500">Created: ${new Date(inc.created_time).toLocaleString()}</span></p>
-            </div>
-
-            <!-- Compact Action Icon Buttons on the Right -->
-            <div class="flex items-center gap-2 shrink-0">
-              <button type="button" onclick="runAiTriage('${incId}')" ${isAiLoading ? "disabled" : ""} title="Run Two-Step KQL + Gemini AI Triage" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold ${isAiLoading ? "bg-cyan-500/10 text-cyan-400/60 cursor-not-allowed" : "bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300"} border border-cyan-500/40 transition">
-                ${isAiLoading ? `${SPINNER_SVG}Triaging...` : "✦ AI Triage"}
-              </button>
-              <button type="button" onclick="openStageModal('${nextStage}')" title="Advance to ${nextStage}" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/40 transition">
-                ➜ ${nextStage}
-              </button>
-            </div>
+          <div class="flex gap-2">
+            <button type="button" onclick="runAiTriage('${inc.incident_id}')" class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold">✦ AI Triage</button>
+            <button type="button" onclick="openSandboxFor('${escapeHtml(inc.ticket_number)}')" class="px-3 py-1.5 rounded-lg bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-semibold">☣ URL Sandbox ↗</button>
           </div>
         </div>
-
-        <!-- Previous Occurrences & RAG History (Initiated Before AI Verdict) -->
-        <div class="bg-slate-950/90 border border-amber-500/30 rounded-xl p-4 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
-              <span class="text-xs font-cyber font-semibold text-amber-300 uppercase tracking-wider">⟲ Previous Occurrences & RAG History</span>
-              <span id="prev-occ-badge" class="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-400">Scanning...</span>
-            </div>
-            <button type="button" onclick="loadPreviousOccurrences('${incId}', true)" class="text-[11px] font-mono text-amber-300 hover:text-amber-200">↻ Re-scan History</button>
+        <div>${renderAiCard(inc.ai_analysis)}</div>
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+          <h3 class="text-xs font-mono uppercase text-slate-400">Work Notes (Non-Blocking Sentinel Sync)</h3>
+          <div class="flex gap-2">
+            <input id="note-input" type="text" placeholder="Add investigation note..." class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white" />
+            <button type="button" onclick="submitWorkNote('${inc.incident_id}')" class="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold">Post Note</button>
           </div>
-          <div id="prev-occ-body" class="text-xs text-slate-300">
-            ${renderPreviousOccurrencesHtml(prevOccByIncident[incId])}
-          </div>
-        </div>
-
-        <!-- Modern IR Report: Gemini AI Triage & Verdict -->
-        <div class="bg-slate-950/90 border ${aiErr ? "border-rose-500/50" : "border-indigo-500/30"} rounded-xl overflow-hidden">
-          <button type="button" onclick="toggleAiPanel()" class="w-full px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-slate-900/60 transition">
-            <div class="flex flex-wrap items-center gap-2.5">
-              <span class="text-xs font-cyber font-semibold text-indigo-300 uppercase tracking-wider">✦ Incident Response AI Report</span>
-              ${aiErr ? `
-                <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md font-mono text-[11px] bg-rose-950/90 border border-rose-500/50 text-rose-200">
-                  <strong class="text-rose-400">HTTP ${escapeHtml(aiErr.code)}</strong>
-                  <span class="truncate max-w-[440px]">— ${escapeHtml(aiErr.message)}</span>
-                </span>
-              ` : ""}
-            </div>
-            <span id="ai-chevron" class="text-slate-400 text-xs font-mono">${aiPanelOpen ? "▲ Hide" : "▼ Expand"}</span>
-          </button>
-          <div id="ai-panel-body" class="${aiPanelOpen ? "" : "hidden"} px-4 pb-4 pt-3 border-t border-slate-800/70">
-            <div id="ai-triage-box">
-              ${
-                isAiLoading
-                  ? `<div class="p-3 rounded-lg bg-slate-900/80 border border-cyan-500/30 text-cyan-400 animate-pulse font-mono text-xs">⚡ ${escapeHtml(aiLoadingStep || "Running two-step AI Triage...")}</div>`
-                  : aiErr
-                    ? `<div class="p-3 rounded-lg bg-rose-950/60 border border-rose-500/40 text-rose-300 font-mono text-xs">[HTTP ${escapeHtml(aiErr.code)}] ${escapeHtml(aiErr.message)}</div>`
-                    : renderIrReportHtml(structuredTriageByIncident[incId], inc.ai_analysis)
-              }
-            </div>
-          </div>
-        </div>
-
-        <!-- Dynamic Malware & URL Detonation Engine (Hybrid Analysis v2) -->
-        <div id="detonation-engine-card" class="bg-slate-950/90 border border-emerald-500/30 rounded-xl p-4 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
-              <span class="text-xs font-cyber font-semibold text-emerald-300 uppercase tracking-wider">☣ Malware & URL Detonation Telemetry</span>
-              <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-400">Hybrid Analysis v2</span>
-            </div>
-            <span id="detonation-telemetry-status" class="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-slate-900 border border-slate-700 text-slate-400">Standby</span>
-          </div>
-
-          <!-- URL / Hash Detonation Controls -->
-          <div class="flex flex-wrap items-center gap-2">
-            <select id="detonation-artifact-type" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200 outline-none focus:border-emerald-500">
-              <option value="url">URL Detonation</option>
-              <option value="hash">SHA-256 / MD5 Lookup</option>
-            </select>
-            <input id="detonation-artifact-input" type="text" placeholder="Enter suspicious URL or cryptographic file hash..."
-              class="flex-1 min-w-[220px] bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-100 outline-none focus:border-emerald-500" />
-            <select id="detonation-env-id" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200 outline-none focus:border-emerald-500">
-              <option value="160">Win10 x64 (160)</option>
-              <option value="140">Win11 x64 (140)</option>
-              <option value="310">Ubuntu 20.04 (310)</option>
-            </select>
-            <button type="button" onclick="submitArtifactDetonation(this, '${inc.ticket_number}')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition">
-              Execute Detonation
-            </button>
-          </div>
-
-          <!-- Binary Sample Upload Controls -->
-          <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
-            <input id="detonation-sample-file" type="file" class="text-xs font-mono text-slate-400 file:mr-2.5 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-xs file:bg-slate-800 file:text-slate-200 hover:file:bg-slate-700" />
-            <button type="button" onclick="uploadSampleDetonation(this, '${inc.ticket_number}')" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">
-              Analyze Binary Sample (&le;4MB)
-            </button>
-          </div>
-
-          <!-- Detonation Results Ledger -->
-          <div id="detonation-jobs-list" class="space-y-2 pt-1">
-            ${cachedJobs ? renderDetonationJobsHtml(cachedJobs, inc.ticket_number) : `<div class="text-xs font-mono text-slate-500">Querying detonation history...</div>`}
-          </div>
-        </div>
-
-        <!-- Extracted Entities & Collapsible Raw Sentinel Data -->
-        <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-4 space-y-2.5">
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-cyber font-semibold text-cyan-300 uppercase tracking-wider">Extracted Entities & Raw Telemetry</span>
-            <span id="entity-count" class="text-[11px] font-mono text-slate-500">Loading...</span>
-          </div>
-          <div id="entity-pills" class="flex flex-wrap gap-2 text-xs font-mono"></div>
-          <details class="pt-2 border-t border-slate-800/80">
-            <summary class="cursor-pointer text-[11px] font-mono text-slate-400 hover:text-cyan-300 select-none">{ } View Raw Sentinel Incident JSON</summary>
-            <pre class="mt-2 p-3 rounded-lg bg-black/70 border border-slate-800 text-[11px] font-mono text-emerald-300 overflow-x-auto max-h-52">${escapeHtml(JSON.stringify(inc.raw_properties || inc, null, 2))}</pre>
-          </details>
-        </div>
-
-        <!-- ONE UNIFIED BORDER: Incident Response Lifecycle + Investigation Work Notes -->
-        <div class="bg-slate-950/90 border border-slate-700/80 rounded-xl p-4 space-y-5">
-          <!-- Part A: IR Lifecycle -->
-          <div class="space-y-2.5">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-cyber font-semibold text-cyan-300 uppercase tracking-wider">Incident Response Lifecycle (Click Any Stage)</span>
-              <span class="text-[11px] font-mono text-slate-400">Current: <strong class="text-white">${inc.ir_stage}</strong></span>
-            </div>
-            <div class="flex flex-wrap gap-2">${stageStepsHtml}</div>
-          </div>
-
-          <hr class="border-slate-800" />
-
-          <!-- Part B: Work Notes & Evidence -->
-          <div class="space-y-3">
-            <span class="text-xs font-cyber font-semibold text-cyan-300 uppercase tracking-wider block">Investigation Work Notes & Evidence</span>
-            <textarea id="work-note-input" rows="2" placeholder="Document IOCs, KQL findings, host evidence, containment steps..." class="w-full bg-slate-900 border border-slate-800 rounded-lg p-2.5 text-xs text-white outline-none focus:border-cyan-500"></textarea>
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <input id="work-note-file" type="file" class="text-xs font-mono text-slate-400 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-xs file:bg-slate-800 file:text-slate-200 hover:file:bg-slate-700" />
-              <button type="button" onclick="postWorkNote(this, '${incId}')" class="px-4 py-1.5 rounded-lg text-xs font-semibold bg-cyan-600 hover:bg-cyan-500 text-white transition">Post Note & Evidence</button>
-            </div>
-            <div class="space-y-2 max-h-52 overflow-y-auto pt-1">${notesHtml}</div>
-          </div>
-        </div>
-      `;
+          <div id="notes-container" class="space-y-2">${notesHtml}</div>
+        </div>`;
     }
 
-    function setDetonationStatus(label, variant = "idle") {
-      const badge = document.getElementById("detonation-telemetry-status");
-      if (!badge) return;
-      const styles = {
-        idle: "bg-slate-900 border-slate-700 text-slate-400",
-        active: "bg-cyan-950/90 border-cyan-500/50 text-cyan-300 animate-pulse",
-        complete: "bg-emerald-950/90 border-emerald-500/50 text-emerald-300",
-        error: "bg-rose-950/90 border-rose-500/50 text-rose-300",
-      };
-      badge.textContent = label;
-      badge.className = `text-[10px] font-mono px-2.5 py-0.5 rounded-full border ${styles[variant] || styles.idle}`;
-    }
-
-    function prefillDetonationArtifact(artifactValue, artifactType = "url") {
-      const typeSelect = document.getElementById("detonation-artifact-type");
-      const inputEl = document.getElementById("detonation-artifact-input");
-      if (typeSelect) typeSelect.value = artifactType;
-      if (inputEl) {
-        inputEl.value = artifactValue;
-        inputEl.focus();
-      }
-      document.getElementById("detonation-engine-card")?.scrollIntoView({ behavior: "smooth", block: "center" });
-    }
-
-    function renderDetonationJobsHtml(jobs, ticketNumber) {
-      if (!jobs || !jobs.length) {
-        return `<div class="text-xs font-mono text-slate-500">No sandbox detonations recorded for ${escapeHtml(ticketNumber)}.</div>`;
-      }
-
-      return jobs.map(job => {
-        const verdictNorm = (job.verdict || "").toLowerCase();
-        const verdictBadgeCls =
-          verdictNorm === "malicious"
-            ? "bg-rose-950/90 border-rose-500/60 text-rose-300"
-            : verdictNorm === "suspicious"
-            ? "bg-amber-950/90 border-amber-500/60 text-amber-300"
-            : "bg-emerald-950/90 border-emerald-500/60 text-emerald-300";
-
-        const statusMarkup =
-          job.state === "SUCCESS"
-            ? `<span class="px-2 py-0.5 rounded border font-mono text-[10px] font-semibold ${verdictBadgeCls}">${escapeHtml((job.verdict || "VERIFIED").toUpperCase())} (${job.threat_score ?? "?"}/100)</span>`
-            : `<span class="px-2 py-0.5 rounded border border-cyan-500/40 bg-cyan-950/70 text-cyan-300 font-mono text-[10px] animate-pulse">${escapeHtml(job.state)}</span>`;
-
-        const reportAnchor = job.report_url
-          ? `<a href="${escapeHtml(job.report_url)}" target="_blank" rel="noopener" class="text-[11px] font-mono text-cyan-400 hover:underline">Telemetry Report ↗</a>`
-          : "";
-
-        let mitreList = [];
-        try {
-          mitreList = job.mitre_tags ? JSON.parse(job.mitre_tags) : [];
-        } catch {
-          mitreList = [];
-        }
-
-        const mitrePills = mitreList.length
-          ? `<div class="flex flex-wrap gap-1.5 pt-1.5">${mitreList.map(tid => `<span class="px-1.5 py-0.5 rounded bg-indigo-950/80 border border-indigo-500/40 text-indigo-200 font-mono text-[10px]">${escapeHtml(tid)}</span>`).join("")}</div>`
-          : "";
-
-        if ((job.state === "IN_QUEUE" || job.state === "IN_PROGRESS") && job.job_id && !activeDetonationPollers[job.job_id]) {
-          startDetonationPoller(job.job_id, ticketNumber);
-        }
-
-        return `
-          <div class="p-3 rounded-lg bg-slate-900/90 border border-slate-800 space-y-1">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="text-xs font-mono text-slate-200 break-all">
-                <span class="text-emerald-400 font-semibold">[${escapeHtml(job.artifact_type.toUpperCase())}]</span>
-                ${escapeHtml(job.artifact_value)}
-                ${job.vx_family ? `<span class="text-slate-400"> • Family: <strong class="text-rose-300">${escapeHtml(job.vx_family)}</strong></span>` : ""}
-              </div>
-              <div class="flex items-center gap-2 shrink-0">
-                ${statusMarkup}
-                ${reportAnchor}
-              </div>
-            </div>
-            ${mitrePills}
-          </div>
-        `;
-      }).join("");
-    }
-
-    async function loadDetonationHistory(ticketNumber) {
-      if (!ticketNumber) return;
+    async function submitWorkNote(incId) {
+      const inp = document.getElementById("note-input");
+      const text = inp.value.trim();
+      if (!text) return;
+      inp.value = "";
       try {
-        const res = await fetch(`${API_BASE}/api/sandbox/ticket/${encodeURIComponent(ticketNumber)}`);
-        if (!res.ok) return;
-        const data = await res.json();
-        detonationJobsByTicket[ticketNumber] = data.jobs || [];
-        const activeInc = incidentsCache.find(i => i.incident_id === selectedIncidentId);
-        if (activeInc && activeInc.ticket_number === ticketNumber) {
-          const listEl = document.getElementById("detonation-jobs-list");
-          if (listEl) listEl.innerHTML = renderDetonationJobsHtml(detonationJobsByTicket[ticketNumber], ticketNumber);
-        }
-      } catch {}
-    }
-
-    async function submitArtifactDetonation(btn, ticketNumber) {
-      const artifactType = document.getElementById("detonation-artifact-type").value;
-      const artifactValue = document.getElementById("detonation-artifact-input").value.trim();
-      const environmentId = Number(document.getElementById("detonation-env-id").value);
-
-      if (!ticketNumber || !artifactValue) {
-        return showToast("Provide a target URL or cryptographic hash first.", "error");
-      }
-
-      setBtnLoading(btn, true, artifactType === "hash" ? "Querying..." : "Submitting...");
-      setDetonationStatus(artifactType === "hash" ? "Querying Threat Intel..." : "Dispatching URL...", "active");
-
-      try {
-        const res = await fetch(`${API_BASE}/api/sandbox/submit`, {
+        const saved = await safeJsonFetch(`/api/incidents/${incId}/notes`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ticket_number: ticketNumber,
-            artifact_type: artifactType,
-            artifact_value: artifactValue,
-            environment_id: environmentId,
-          }),
+          body: JSON.stringify({ author: "Mohan Krishna", note: text }),
         });
-        const data = await res.json();
-        if (!res.ok) {
-          setDetonationStatus("Submission Error", "error");
-          return showToast(data.detail || "Detonation submission failed", "error");
+        const inc = incidentsCache.find(i => i.incident_id === incId);
+        if (inc) {
+          inc.work_notes = inc.work_notes || [];
+          inc.work_notes.unshift(saved);
+          selectIncident(incId);
         }
-
-        if (data.state === "NOT_FOUND") {
-          setDetonationStatus("No Hash Match", "idle");
-          return showToast(data.message || "Hash not indexed in Hybrid Analysis.", "info");
-        }
-
-        document.getElementById("detonation-artifact-input").value = "";
-        setDetonationStatus(data.state === "SUCCESS" ? "Telemetry Ready" : data.state, data.state === "SUCCESS" ? "complete" : "active");
-        showToast(data.state === "SUCCESS" ? `Hash verdict retrieved: ${data.verdict}` : `Detonation queued (${data.job_id})`, "success");
-
-        await loadDetonationHistory(ticketNumber);
-        if (data.state === "SUCCESS") {
-          await loadIncidents();
-          if (selectedIncidentId) renderIncidentDetail(selectedIncidentId);
-        }
-      } catch (err) {
-        setDetonationStatus("Network Error", "error");
-        showToast(`Detonation network error: ${err.message}`, "error");
-      } finally {
-        setBtnLoading(btn, false);
-      }
-    }
-
-    async function uploadSampleDetonation(btn, ticketNumber) {
-      const fileInput = document.getElementById("detonation-sample-file");
-      if (!ticketNumber || !fileInput.files.length) {
-        return showToast("Select a binary or document sample (max 4MB).", "error");
-      }
-
-      const sampleFile = fileInput.files[0];
-      if (sampleFile.size > 4 * 1024 * 1024) {
-        return showToast("Sample exceeds 4MB serverless payload limit. Submit its SHA-256 hash instead.", "error");
-      }
-
-      const formData = new FormData();
-      formData.append("ticket_number", ticketNumber);
-      formData.append("environment_id", document.getElementById("detonation-env-id").value);
-      formData.append("file", sampleFile);
-
-      setBtnLoading(btn, true, "Analyzing...");
-      setDetonationStatus("Hashing & Uploading Sample...", "active");
-
-      try {
-        const res = await fetch(`${API_BASE}/api/sandbox/upload`, {
-          method: "POST",
-          body: formData,
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          setDetonationStatus("Upload Error", "error");
-          return showToast(data.detail || "Sample detonation failed", "error");
-        }
-
-        fileInput.value = "";
-        setDetonationStatus(data.cached_hash ? "Instant Hash Match" : data.state, data.state === "SUCCESS" ? "complete" : "active");
-        showToast(data.cached_hash ? `Existing report matched (${data.verdict})` : `Sample queued for detonation (${data.job_id})`, "success");
-
-        await loadDetonationHistory(ticketNumber);
-        if (data.state === "SUCCESS") {
-          await loadIncidents();
-          if (selectedIncidentId) renderIncidentDetail(selectedIncidentId);
-        }
-      } catch (err) {
-        setDetonationStatus("Network Error", "error");
-        showToast(`Sample upload error: ${err.message}`, "error");
-      } finally {
-        setBtnLoading(btn, false);
-      }
-    }
-
-    function startDetonationPoller(jobId, ticketNumber) {
-      activeDetonationPollers[jobId] = setInterval(async () => {
-        try {
-          const res = await fetch(
-            `${API_BASE}/api/sandbox/status/${encodeURIComponent(jobId)}?ticket_number=${encodeURIComponent(ticketNumber)}`
-          );
-          if (!res.ok) return;
-          const data = await res.json();
-
-          if (data.state === "SUCCESS" || data.state === "ERROR") {
-            clearInterval(activeDetonationPollers[jobId]);
-            delete activeDetonationPollers[jobId];
-            setDetonationStatus(data.state === "SUCCESS" ? "Detonation Complete" : "Detonation Failed", data.state === "SUCCESS" ? "complete" : "error");
-            showToast(`Sandbox detonation ${data.state.toLowerCase()} for ${ticketNumber}`, data.state === "SUCCESS" ? "success" : "error");
-
-            await loadDetonationHistory(ticketNumber);
-            await loadIncidents();
-            const activeInc = incidentsCache.find(i => i.incident_id === selectedIncidentId);
-            if (activeInc && activeInc.ticket_number === ticketNumber) {
-              renderIncidentDetail(selectedIncidentId);
-              loadEntities(selectedIncidentId);
-            }
-          } else {
-            setDetonationStatus(data.state, "active");
-          }
-        } catch {}
-      }, 15000);
-    }
-
-    function renderPreviousOccurrencesHtml(data) {
-      if (!data) {
-        return `<div class="text-xs font-mono text-slate-400 animate-pulse">Checking Turso DB entities & RAG embeddings...</div>`;
-      }
-      const exact = data.exact_entity_matches || [];
-      const rag = data.rag_similar_cases || [];
-      if (!exact.length && !rag.length) {
-        return `<div class="text-xs font-mono text-slate-500">No prior matching entities or semantically similar closed incidents found.</div>`;
-      }
-      const exactHtml = exact.length ? `
-        <div class="space-y-1.5">
-          <div class="text-[11px] font-mono text-cyan-400 uppercase">Exact Entity Matches (${exact.length})</div>
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
-            ${exact.map(m => `
-              <div class="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 text-[11px] space-y-1">
-                <div class="flex items-center justify-between">
-                  <span class="font-mono font-bold text-cyan-300">${escapeHtml(m.ticket_number || m.incident_id?.slice(0,8))}</span>
-                  <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[10px]">${escapeHtml(m.ai_verdict || m.current_stage || "Tracked")}</span>
-                </div>
-                <div class="text-white font-medium truncate">${escapeHtml(m.title)}</div>
-                <div class="text-slate-400 font-mono text-[10px]">${escapeHtml(m.kind)}: <span class="text-amber-300">${escapeHtml(m.value)}</span></div>
-                ${m.last_justification ? `<div class="text-slate-400 italic truncate">"${escapeHtml(m.last_justification)}"</div>` : ""}
-              </div>
-            `).join("")}
-          </div>
-        </div>` : "";
-
-      const ragHtml = rag.length ? `
-        <div class="space-y-1.5 pt-2">
-          <div class="text-[11px] font-mono text-indigo-400 uppercase">Semantically Similar Closed Cases (RAG: ${rag.length})</div>
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
-            ${rag.map(r => `
-              <div class="p-2.5 rounded-lg bg-slate-900/90 border border-indigo-500/30 text-[11px] space-y-1">
-                <div class="flex items-center justify-between">
-                  <span class="font-mono font-bold text-indigo-300">${escapeHtml(r.ticket_number || r.incident_id?.slice(0,8))}</span>
-                  <span class="px-1.5 py-0.5 rounded bg-indigo-950 text-indigo-300 border border-indigo-500/40 font-mono text-[10px]">${Math.round((r.similarity || 0) * 100)}% Match</span>
-                </div>
-                <div class="text-white font-medium truncate">${escapeHtml(r.title)}</div>
-                <div class="text-slate-400 text-[10px]">Verdict: <span class="text-slate-200">${escapeHtml(r.ai_verdict || "Closed")}</span></div>
-                ${r.resolution ? `<div class="text-slate-300 line-clamp-2">"${escapeHtml(r.resolution)}"</div>` : ""}
-              </div>
-            `).join("")}
-          </div>
-        </div>` : "";
-
-      return `<div class="space-y-2">${exactHtml}${ragHtml}</div>`;
-    }
-
-    async function loadPreviousOccurrences(incId, forceRefresh = false) {
-      if (!forceRefresh && prevOccByIncident[incId]) {
-        const bodyEl = document.getElementById("prev-occ-body");
-        const badgeEl = document.getElementById("prev-occ-badge");
-        if (bodyEl) bodyEl.innerHTML = renderPreviousOccurrencesHtml(prevOccByIncident[incId]);
-        if (badgeEl) {
-          const total = (prevOccByIncident[incId].exact_entity_matches?.length || 0) + (prevOccByIncident[incId].rag_similar_cases?.length || 0);
-          badgeEl.textContent = `${total} prior match${total === 1 ? "" : "es"}`;
-        }
-        return;
-      }
-      const inc = incidentsCache.find(i => i.incident_id === incId);
-      if (!inc) return;
-      try {
-        const res = await fetch(`${API_BASE}/api/incidents/${incId}/previous-occurrences`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ title: inc.title || "", severity: inc.severity || "Medium", description: inc.description || "", entities: [] }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          prevOccByIncident[incId] = data;
-          if (selectedIncidentId === incId) {
-            const bodyEl = document.getElementById("prev-occ-body");
-            const badgeEl = document.getElementById("prev-occ-badge");
-            if (bodyEl) bodyEl.innerHTML = renderPreviousOccurrencesHtml(data);
-            if (badgeEl) {
-              const total = (data.exact_entity_matches?.length || 0) + (data.rag_similar_cases?.length || 0);
-              badgeEl.textContent = `${total} prior match${total === 1 ? "" : "es"}`;
-            }
-          }
-        }
-      } catch {}
-    }
-
-    function renderIrReportHtml(structured, rawMarkdown) {
-      if (!structured && !rawMarkdown) {
-        return `<div class="text-xs font-mono text-slate-400">Click '✦ AI Triage' above to correlate logs, previous occurrences, and generate an IR report.</div>`;
-      }
-      if (!structured && rawMarkdown) {
-        return `<div class="p-3 rounded-lg bg-slate-900/80 border border-slate-800 text-xs text-slate-200 whitespace-pre-wrap leading-relaxed">${escapeHtml(rawMarkdown)}</div>`;
-      }
-      const v = structured.verdict || "Needs Investigation";
-      const vCls = v === "True Positive" ? "bg-rose-950/90 border-rose-500/60 text-rose-300"
-        : v === "Benign Positive" ? "bg-amber-950/90 border-amber-500/60 text-amber-300"
-        : v === "False Positive" ? "bg-emerald-950/90 border-emerald-500/60 text-emerald-300"
-        : "bg-cyan-950/90 border-cyan-500/60 text-cyan-300";
-
-      const tacticsHtml = (structured.mitre_tactics || []).length
-        ? structured.mitre_tactics.map(t => `<span class="px-2 py-0.5 rounded bg-indigo-950/80 border border-indigo-500/40 text-indigo-200 font-mono text-[11px]">${escapeHtml(t)}</span>`).join("")
-        : `<span class="text-slate-500 font-mono text-xs">None mapped</span>`;
-
-      const stepsHtml = (structured.containment_steps || []).map((s, i) => `
-        <li class="flex items-start gap-2.5 text-xs text-slate-200">
-          <span class="shrink-0 w-5 h-5 rounded-full bg-cyan-950 border border-cyan-500/40 text-cyan-300 font-mono text-[10px] flex items-center justify-center mt-0.5">${i + 1}</span>
-          <span class="leading-relaxed">${escapeHtml(s)}</span>
-        </li>`).join("");
-
-      const kqlEsc = escapeHtml(structured.kql_hunt_query || "");
-
-      return `
-        <div class="space-y-4">
-          <!-- Verdict Banner -->
-          <div class="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-900/90 border border-slate-800">
-            <div class="flex items-center gap-2.5">
-              <span class="px-3 py-1 rounded-lg border font-cyber font-bold text-xs ${vCls}">${escapeHtml(v)}</span>
-              <span class="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 font-mono text-[11px] text-slate-300">${escapeHtml(structured.confidence || "Medium")} Confidence</span>
-            </div>
-            <span class="text-[11px] font-mono text-slate-400">IR Triage Report</span>
-          </div>
-
-          <!-- Summary & Previous Occurrences Trend -->
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div class="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-1.5">
-              <div class="text-[11px] font-cyber font-semibold uppercase tracking-wider text-cyan-400">Executive Summary</div>
-              <p class="text-xs text-slate-200 leading-relaxed">${escapeHtml(structured.summary)}</p>
-            </div>
-            <div class="p-3.5 rounded-xl bg-slate-900/70 border border-amber-500/20 space-y-1.5">
-              <div class="text-[11px] font-cyber font-semibold uppercase tracking-wider text-amber-400">Previous Occurrences & Trend</div>
-              <p class="text-xs text-slate-200 leading-relaxed">${escapeHtml(structured.previous_occurrences_trend)}</p>
-            </div>
-          </div>
-
-          <!-- MITRE ATT&CK -->
-          <div class="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
-            <div class="text-[11px] font-cyber font-semibold uppercase tracking-wider text-indigo-400">MITRE ATT&CK Tactics</div>
-            <div class="flex flex-wrap gap-1.5">${tacticsHtml}</div>
-          </div>
-
-          <!-- Containment & Eradication Playbook -->
-          <div class="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2.5">
-            <div class="text-[11px] font-cyber font-semibold uppercase tracking-wider text-emerald-400">Containment & Eradication Playbook</div>
-            <ul class="space-y-2">${stepsHtml}</ul>
-          </div>
-
-          <!-- Targeted KQL Hunt Query -->
-          <div class="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
-            <div class="flex items-center justify-between">
-              <span class="text-[11px] font-cyber font-semibold uppercase tracking-wider text-cyan-400">Targeted KQL Hunt Query</span>
-              <div class="flex gap-2">
-                <button type="button" onclick="copyKqlReport(this)" data-kql="${kqlEsc}" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-mono text-slate-200">Copy KQL</button>
-                <button type="button" onclick="runKqlFromReport(this)" data-kql="${kqlEsc}" class="px-2.5 py-1 rounded bg-cyan-600 hover:bg-cyan-500 text-[10px] font-mono text-white">Run in Sandbox ↗</button>
-              </div>
-            </div>
-            <pre class="p-3 rounded-lg bg-black/80 border border-slate-800 text-[11px] font-mono text-cyan-300 overflow-x-auto">${kqlEsc}</pre>
-          </div>
-        </div>
-      `;
-    }
-
-    function copyKqlReport(btn) {
-      navigator.clipboard.writeText(btn.dataset.kql || "");
-      showToast("KQL copied to clipboard", "success");
-    }
-
-    function runKqlFromReport(btn) {
-      document.getElementById("kql-input").value = btn.dataset.kql || "";
-      switchTab("kql");
-    }
-
-    function toggleAiPanel() {
-      aiPanelOpen = !aiPanelOpen;
-      document.getElementById("ai-panel-body")?.classList.toggle("hidden", !aiPanelOpen);
-      const chev = document.getElementById("ai-chevron");
-      if (chev) chev.textContent = aiPanelOpen ? "▲ Hide" : "▼ Expand";
-    }
-
-    async function loadEntities(incId) {
-      const pillsEl = document.getElementById("entity-pills"), countEl = document.getElementById("entity-count");
-      if (!pillsEl) return;
-      try {
-        const data = await (await fetch(`${API_BASE}/api/incidents/${incId}/entities`)).json();
-        const list = data.entities || [];
-        countEl.textContent = `${list.length} entities`;
-        pillsEl.innerHTML = list.length ? list.map(e => {
-          const kindLower = (e.kind || "").toLowerCase();
-          const isDetonatable = kindLower === "url" || kindLower === "filehash";
-          const detonateType = kindLower === "url" ? "url" : "hash";
-          const detonateBtn = isDetonatable && e.value
-            ? `<button type="button" data-val="${escapeHtml(e.value)}" data-type="${detonateType}" onclick="prefillDetonationArtifact(this.dataset.val, this.dataset.type)" class="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-[10px]" title="Load into Detonation Engine">⚡ Detonate</button>`
-            : "";
-          return `<span class="inline-flex items-center px-2 py-1 rounded-md bg-slate-900 border border-cyan-500/30 text-slate-200"><strong class="text-cyan-400 mr-1">${escapeHtml(e.kind)}:</strong> ${escapeHtml(e.value)}${detonateBtn}</span>`;
-        }).join("") : `<span class="text-slate-500">No entities mapped.</span>`;
-      } catch { countEl.textContent = "Unavailable"; }
-    }
-
-    async function assignOnce(selectEl, incId) {
-      const assignee = selectEl.value;
-      if (assignee === "T1-Triage-Bin") return;
-      const res = await fetch(`${API_BASE}/api/incidents/${incId}/assign`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ assignee }) });
-      if (!res.ok) return showToast((await res.json()).detail || "Assignment failed", "error");
-      showToast(`Assigned to ${assignee} (Locked)`, "success");
-      await loadIncidents(); renderIncidentDetail(incId); loadEntities(incId);
-    }
-
-    function openStageModal(stage) {
-      pendingStage = stage;
-      document.getElementById("modal-stage-name").textContent = stage;
-      document.getElementById("modal-resolution-fields").classList.toggle("hidden", stage !== "Resolution");
-      document.getElementById("modal-justification").value = "";
-      document.getElementById("stage-modal").classList.remove("hidden");
-    }
-    function closeStageModal() { document.getElementById("stage-modal").classList.add("hidden"); }
-
-    async function confirmStageTransition(btn) {
-      const inc = incidentsCache.find(i => i.incident_id === selectedIncidentId);
-      const justification = document.getElementById("modal-justification").value.trim();
-      if (justification.length < 5) return showToast("Enter at least 5 characters of justification.", "error");
-      setBtnLoading(btn, true, "Syncing to Sentinel...");
-      try {
-        const res = await fetch(`${API_BASE}/api/incidents/${selectedIncidentId}/stage`, {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ assignee: inc.assigned_to, target_stage: pendingStage, justification, created_utc: inc.created_time, severity: inc.severity, title: inc.title, ticket_number: inc.ticket_number, classification: document.getElementById("modal-classification").value, classification_reason: document.getElementById("modal-reason").value })
-        });
-        if (!res.ok) return showToast((await res.json()).detail || "Sync failed", "error");
-        showToast(`Moved to ${pendingStage} & synced to Sentinel`, "success");
-        closeStageModal(); await loadIncidents(); renderIncidentDetail(selectedIncidentId); loadEntities(selectedIncidentId);
-      } finally { setBtnLoading(btn, false); }
-    }
-
-    async function postWorkNote(btn, incId) {
-      const inc = incidentsCache.find(i => i.incident_id === incId);
-      const note = document.getElementById("work-note-input").value.trim();
-      if (!note) return showToast("Enter a work note first.", "error");
-      setBtnLoading(btn, true, "Uploading...");
-      try {
-        const res = await fetch(`${API_BASE}/api/incidents/${incId}/notes`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ author: inc.assigned_to || "SOC Analyst", note }) });
-        if (!res.ok) return showToast((await res.json()).detail || "Note failed", "error");
-        showToast("Work note synced to Sentinel", "success");
-        await loadIncidents(); renderIncidentDetail(incId); loadEntities(incId);
-      } finally { setBtnLoading(btn, false); }
+        showToast("Note saved (syncing to Sentinel in background)");
+        setTimeout(loadIncidents, 4000);
+      } catch (e) { showToast(e.message, true); }
     }
 
     async function runAiTriage(incId) {
-      aiLoadingIncidentId = incId;
-      aiLoadingStep = "Step 1/2: Querying Sentinel KQL & entity logs...";
-      delete aiErrorByIncident[incId];
-      aiPanelOpen = true;
-      renderIncidentDetail(incId);
-
+      const inc = incidentsCache.find(i => i.incident_id === incId);
+      if (!inc) return;
+      showToast("Running Gemini AI Triage...");
       try {
-        // STEP 1: Fetch Sentinel Metadata + Entity-Scoped KQL Telemetry
-        const ctxRes = await fetch(`${API_BASE}/api/incidents/${incId}/triage-context`, { method: "POST" });
-        const ctxRaw = await ctxRes.text();
-        let ctxData = {};
-        try { ctxData = JSON.parse(ctxRaw); } catch { ctxData = { detail: ctxRaw || ctxRes.statusText }; }
-
-        if (!ctxRes.ok) {
-          const errMsg = `Step 1 (KQL Context) failed: ${ctxData.detail || ctxRes.statusText}`;
-          aiErrorByIncident[incId] = { code: ctxRes.status, message: errMsg };
-          showToast(`HTTP ${ctxRes.status}: ${errMsg}`, "error");
-          return;
-        }
-
-        const logCount = (ctxData.entity_logs || []).length;
-        const alertCount = (ctxData.related_alerts || []).length;
-        aiLoadingStep = `Step 2/2: Collected ${logCount} KQL events & ${alertCount} related alerts — investigating with Gemini AI...`;
-        const boxEl = document.getElementById("ai-triage-box");
-        if (boxEl) {
-          boxEl.innerHTML = `<span class="text-cyan-400 animate-pulse font-mono">⚡ ${escapeHtml(aiLoadingStep)}</span>`;
-        }
-
-        // STEP 2: Send KQL Context + Pre-fetched Previous Occurrences to Gemini AI
-        ctxData.previous_occurrences = prevOccByIncident[incId] || null;
-        const aiRes = await fetch(`${API_BASE}/api/incidents/${incId}/ai-investigate`, {
+        const res = await safeJsonFetch(`/api/incidents/${incId}/ai-investigate`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(ctxData),
+          body: JSON.stringify({ title: inc.title, severity: inc.severity, description: inc.description }),
         });
-        const aiRaw = await aiRes.text();
-        let aiData = {};
-        try { aiData = JSON.parse(aiRaw); } catch { aiData = { detail: aiRaw || aiRes.statusText }; }
-
-        const inc = incidentsCache.find(i => i.incident_id === incId);
-        if (aiRes.ok && inc) {
-          inc.ai_analysis = aiData.ai_analysis;
-          if (aiData.structured_triage) {
-            structuredTriageByIncident[incId] = aiData.structured_triage;
-          }
-          delete aiErrorByIncident[incId];
-          showToast("Gemini AI Triage complete", "success");
-        } else {
-          const errMsg = `Step 2 (Gemini AI) failed: ${aiData.detail || aiRes.statusText}`;
-          aiErrorByIncident[incId] = { code: aiRes.status, message: errMsg };
-          showToast(`HTTP ${aiRes.status}: ${errMsg}`, "error");
-        }
-      } catch (e) {
-        aiErrorByIncident[incId] = { code: "NET", message: e.message || "Network unreachable" };
-        showToast(`Network error: ${e.message}`, "error");
-      } finally {
-        aiLoadingIncidentId = null;
-        aiLoadingStep = "";
-        if (selectedIncidentId === incId) {
-          renderIncidentDetail(incId);
-          loadEntities(incId);
-        }
-      }
+        inc.ai_analysis = res.ai_analysis;
+        selectIncident(incId);
+        showToast("AI Triage Complete");
+      } catch (e) { showToast(e.message, true); }
     }
 
-    let slaChartInstance = null, latencyChartInstance = null, severityChartInstance = null;
-
-    function renderMetricsCharts(data) {
-      if (typeof Chart === "undefined") return;
-      const commonOpts = {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: { legend: { labels: { color: "#cbd5e1", font: { size: 11 } } } },
-      };
-
-      if (slaChartInstance) slaChartInstance.destroy();
-      slaChartInstance = new Chart(document.getElementById("chart-sla"), {
-        type: "doughnut",
-        data: {
-          labels: ["Within SLA", "Breached"],
-          datasets: [{
-            data: [data.sla_met || 0, data.sla_breached || 0],
-            backgroundColor: ["#10b981", "#ef4444"],
-            borderWidth: 0,
-          }],
-        },
-        options: { ...commonOpts, cutout: "68%" },
-      });
-
-      if (latencyChartInstance) latencyChartInstance.destroy();
-      latencyChartInstance = new Chart(document.getElementById("chart-latency"), {
-        type: "bar",
-        data: {
-          labels: ["MTTA (Ack)", "MTTI (Contain)", "MTTR (Resolve)"],
-          datasets: [{
-            label: "Avg Minutes",
-            data: [data.mtta_mins || 0, data.mtti_mins || 0, data.mttr_mins || 0],
-            backgroundColor: ["#38bdf8", "#818cf8", "#34d399"],
-            borderRadius: 6,
-          }],
-        },
-        options: {
-          ...commonOpts,
-          plugins: { legend: { display: false } },
-          scales: {
-            x: { ticks: { color: "#94a3b8" }, grid: { display: false } },
-            y: { ticks: { color: "#94a3b8" }, grid: { color: "#1e293b" } },
-          },
-        },
-      });
-
-      const sevCounts = { High: 0, Medium: 0, Low: 0, Informational: 0 };
-      (data.ledger || []).forEach(r => {
-        if (sevCounts[r.severity] !== undefined) sevCounts[r.severity]++;
-      });
-      if (severityChartInstance) severityChartInstance.destroy();
-      severityChartInstance = new Chart(document.getElementById("chart-severity"), {
-        type: "bar",
-        data: {
-          labels: Object.keys(sevCounts),
-          datasets: [{
-            label: "Incidents",
-            data: Object.values(sevCounts),
-            backgroundColor: ["#ef4444", "#f59e0b", "#3b82f6", "#64748b"],
-            borderRadius: 6,
-          }],
-        },
-        options: {
-          ...commonOpts,
-          plugins: { legend: { display: false } },
-          scales: {
-            x: { ticks: { color: "#94a3b8" }, grid: { display: false } },
-            y: { ticks: { color: "#94a3b8", stepSize: 1 }, grid: { color: "#1e293b" } },
-          },
-        },
-      });
+    function openSandboxFor(ticket) {
+      document.getElementById("sb-ticket").value = ticket;
+      switchView("sandbox");
     }
 
-    function getLocalNowIsoMinute() {
-      const now = new Date();
-      const offsetMs = now.getTimezoneOffset() * 60000;
-      return new Date(now.getTime() - offsetMs).toISOString().slice(0, 16);
-    }
-
-    function syncExportDateBounds() {
-      const maxNow = getLocalNowIsoMinute();
-      const fromEl = document.getElementById("exp-from");
-      const toEl = document.getElementById("exp-to");
-      if (fromEl) fromEl.max = maxNow;
-      if (toEl) toEl.max = maxNow;
-    }
-
-    function downloadExport(format) {
-      const params = new URLSearchParams();
-      const sev = document.getElementById("exp-severity").value;
-      const stage = document.getElementById("exp-stage").value;
-      const assignee = document.getElementById("exp-assignee").value.trim();
-      const fromVal = document.getElementById("exp-from").value;
-      const toVal = document.getElementById("exp-to").value;
-      const now = new Date();
-
-      if (fromVal && new Date(fromVal) > now) {
-        return showToast("From Date & Time cannot be in the future.", "error");
-      }
-      if (toVal && new Date(toVal) > now) {
-        return showToast("To Date & Time cannot be in the future.", "error");
-      }
-      if (fromVal && toVal && new Date(fromVal) > new Date(toVal)) {
-        return showToast("From Date & Time must be earlier than To Date & Time.", "error");
-      }
-
-      if (sev && sev !== "ALL") params.set("severity", sev);
-      if (stage && stage !== "ALL") params.set("stage", stage);
-      if (assignee && assignee.toUpperCase() !== "ALL") params.set("assignee", assignee);
-      if (fromVal) params.set("from_date", new Date(fromVal).toISOString());
-      if (toVal) params.set("to_date", new Date(toVal).toISOString());
-      params.set("format", format);
-
-      window.location.href = `${API_BASE}/api/incidents/export?${params.toString()}`;
-    }
-
-    async function loadMetrics() {
-      const m = await (await fetch(`${API_BASE}/api/metrics`)).json();
-      document.getElementById("kpi-mtta").textContent = `${m.mtta_mins} min`; document.getElementById("kpi-mtti").textContent = `${m.mtti_mins} min`; document.getElementById("kpi-mttr").textContent = `${m.mttr_mins} min`; document.getElementById("kpi-sla").textContent = `${m.sla_compliance_pct}%`; document.getElementById("kpi-sla-sub").textContent = `${m.sla_breached} breaches / ${m.total_tracked} tracked`;
-      document.getElementById("metrics-ledger").innerHTML = (m.ledger || []).map(r => `<tr><td class="py-2 pr-3 text-white">${escapeHtml(r.ticket_number)}</td><td class="py-2 pr-3">${escapeHtml(r.severity)}</td><td class="py-2 pr-3">${escapeHtml(r.assignee)}</td><td class="py-2 pr-3 text-cyan-300">${escapeHtml(r.stage)}</td><td class="py-2 pr-3">${r.ack_mins ?? "--"}</td><td class="py-2 pr-3">${r.contain_mins ?? "--"}</td><td class="py-2 pr-3">${r.resolve_mins ?? "--"}</td><td class="py-2 font-semibold ${r.sla_status === "BREACHED" ? "text-rose-400" : "text-emerald-400"}">${r.sla_status}</td></tr>`).join("") || `<tr><td colspan="8" class="py-4 text-center text-slate-500">No tracked incidents yet.</td></tr>`;
-      renderMetricsCharts(m);
-      syncExportDateBounds();
-    }
-
-    async function loadTopology() {
-      let vms = [{ name: "VM-1", os: "Ubuntu Linux (B2)", private_ip: "172.16.0.4", power_state: "Unknown", protected: true }, { name: "Win-Victim-01", os: "Windows Server 2022", private_ip: "172.16.0.5", power_state: "Unknown", protected: false }];
-      try { const res = await fetch(`${API_BASE}/api/lab/topology`); if (res.ok) vms = (await res.json()).virtual_machines; } catch {}
-      document.getElementById("vm-cards").innerHTML = vms.map(vm => `<div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex items-center justify-between"><div><div class="font-cyber font-semibold text-white flex items-center gap-2">${vm.name}${vm.protected ? `<span class="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-700/50">🔒 Protected</span>` : ""}</div><div class="text-xs font-mono text-slate-400 mt-0.5">${vm.os} • ${vm.private_ip} • <span class="text-cyan-300">${vm.power_state}</span></div></div><div class="flex gap-2"><button type="button" onclick="controlVm('${vm.name}','start')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white">▶ Start</button><button type="button" onclick="controlVm('${vm.name}','deallocate')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-700 hover:bg-rose-600 text-white">${vm.protected ? "🔑 Deallocate" : "■ Deallocate"}</button></div></div>`).join("");
-    }
-
-    async function controlVm(vmName, action) {
-      const headers = {};
-      if (vmName === "VM-1" && action === "deallocate") {
-        const secret = prompt("Enter Admin Secret Key to deallocate VM-1:");
-        if (!secret) return; headers["X-Admin-Secret"] = secret;
-      }
-      const res = await fetch(`${API_BASE}/api/vms/${vmName}/${action}`, { method: "POST", headers });
-      if (!res.ok) return showToast((await res.json()).detail || "VM action failed", "error");
-      showToast(`${vmName}: ${action} accepted`, "success"); loadTopology();
-    }
-
-    async function executeKql(btn) {
-      setBtnLoading(btn, true, "Querying...");
+    // --- 03 · HUNT TOOLS ---
+    async function runAskRag() {
+      const q = document.getElementById("ask-input").value.trim();
+      if (!q) return;
+      document.getElementById("ask-output").textContent = "Querying Turso counts + Gemini RAG...";
       try {
-        const res = await fetch(`${API_BASE}/api/lab/kql-execute`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: document.getElementById("kql-input").value }) });
-        document.getElementById("kql-output").textContent = JSON.stringify(await res.json(), null, 2);
-      } finally { setBtnLoading(btn, false); }
+        const d = await safeJsonFetch("/api/hunt/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: q }) });
+        document.getElementById("ask-output").textContent = d.answer;
+      } catch (e) { showToast(e.message, true); }
     }
 
-    (async function init() { syncExportDateBounds(); await checkHealth(); await loadAnalysts(); await loadIncidents(); })();
+    async function loadSavedHunts() {
+      const list = await safeJsonFetch("/api/hunts");
+      document.getElementById("saved-hunts-list").innerHTML = list.map(h => `
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex justify-between items-start gap-4">
+          <div class="min-w-0 flex-1"><div class="text-xs font-bold text-white">${escapeHtml(h.name)} <span class="text-cyan-400 font-mono">(${escapeHtml(h.dialect)})</span></div><pre class="mt-2 p-2 bg-black rounded text-[11px] font-mono text-emerald-300 overflow-x-auto">${escapeHtml(h.query_text)}</pre></div>
+          <button type="button" onclick="deleteHunt('${h.id}')" class="text-xs text-rose-400 hover:underline">Delete</button>
+        </div>`).join("") || `<div class="text-xs text-slate-500">No saved hunts yet.</div>`;
+    }
+
+    async function deleteHunt(id) { await safeJsonFetch(`/api/hunts/${id}`, { method: "DELETE" }); loadSavedHunts(); }
+
+    async function generateKql() {
+      const p = document.getElementById("kql-prompt").value.trim();
+      if (!p) return;
+      try {
+        const d = await safeJsonFetch("/api/hunt/generate-kql", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: p }) });
+        document.getElementById("kql-editor").value = d.kql;
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    async function runKqlEditor() {
+      const q = document.getElementById("kql-editor").value.trim();
+      if (!q) return;
+      try {
+        const d = await safeJsonFetch("/api/lab/kql-execute", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: q }) });
+        document.getElementById("kql-results").textContent = JSON.stringify(d.rows, null, 2);
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    async function saveCurrentHunt() {
+      const name = document.getElementById("save-hunt-name").value.trim();
+      const query_text = document.getElementById("kql-editor").value.trim();
+      if (!name || !query_text) return showToast("Provide hunt name and query", true);
+      await safeJsonFetch("/api/hunts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, query_text, dialect: "KQL" }) });
+      showToast("Hunt saved");
+    }
+
+    async function translateQuery() {
+      const src = document.getElementById("qb-src").value, tgt = document.getElementById("qb-tgt").value, q = document.getElementById("qb-in").value.trim();
+      if (!q) return;
+      try {
+        const d = await safeJsonFetch("/api/hunt/translate-query", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source_dialect: src, target_dialect: tgt, query: q }) });
+        document.getElementById("qb-out").value = d.translated_query;
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    async function loadEntity360() {
+      const val = document.getElementById("e360-input").value.trim();
+      if (!val) return;
+      try {
+        const d = await safeJsonFetch(`/api/entities/360?value=${encodeURIComponent(val)}`);
+        const elements = [
+          ...d.nodes.map(n => ({ data: { id: n.id, label: n.label, type: n.type } })),
+          ...d.edges.map(e => ({ data: { source: e.source, target: e.target, label: e.label } })),
+        ];
+        if (cyInstance) cyInstance.destroy();
+        cyInstance = cytoscape({
+          container: document.getElementById("cy-container"),
+          elements,
+          style: [
+            { selector: "node", style: { "background-color": "#06b6d4", "label": "data(label)", "color": "#f8fafc", "font-size": "10px" } },
+            { selector: "node[type='Incident']", style: { "background-color": "#f43f5e" } },
+            { selector: "edge", style: { "width": 2, "line-color": "#475569", "target-arrow-color": "#475569", "target-arrow-shape": "triangle" } },
+          ],
+          layout: { name: "cose" },
+        });
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    async function loadIocs() {
+      const kind = document.getElementById("ioc-kind").value, q = document.getElementById("ioc-q").value, min = document.getElementById("ioc-min").value;
+      const d = await safeJsonFetch(`/api/iocs?kind=${encodeURIComponent(kind)}&q=${encodeURIComponent(q)}&min_hits=${min}`);
+      document.getElementById("ioc-table").innerHTML = `<table class="w-full text-xs text-left"><thead class="bg-slate-950 text-slate-400"><tr><th class="p-2.5">Kind</th><th class="p-2.5">Value</th><th class="p-2.5">Hits</th><th class="p-2.5">Tickets</th></tr></thead><tbody>${d.iocs.map(r => `<tr class="border-t border-slate-800"><td class="p-2.5 font-mono text-cyan-400">${escapeHtml(r.kind)}</td><td class="p-2.5 font-mono">${escapeHtml(r.value)}</td><td class="p-2.5">${r.hit_count}</td><td class="p-2.5 text-slate-400">${escapeHtml(r.tickets || "")}</td></tr>`).join("")}</tbody></table>`;
+    }
+
+    async function loadCmdb() {
+      const rows = await safeJsonFetch("/api/cmdb");
+      document.getElementById("cmdb-table").innerHTML = `<table class="w-full text-xs text-left"><thead class="bg-slate-950 text-slate-400"><tr><th class="p-2.5">Hostname</th><th class="p-2.5">IP</th><th class="p-2.5">OS</th><th class="p-2.5">Last Seen</th></tr></thead><tbody>${rows.map(r => `<tr class="border-t border-slate-800"><td class="p-2.5 font-mono text-emerald-400">${escapeHtml(r.hostname)}</td><td class="p-2.5 font-mono">${escapeHtml(r.private_ip)}</td><td class="p-2.5">${escapeHtml(r.os_name)}</td><td class="p-2.5 text-slate-400">${escapeHtml(r.last_seen_utc)}</td></tr>`).join("") || `<tr><td colspan="4" class="p-4 text-slate-500">Click Sync from Sentinel Heartbeat to populate assets.</td></tr>`}</tbody></table>`;
+    }
+
+    async function syncCmdb() {
+      showToast("Syncing CMDB from Sentinel Heartbeat...");
+      await safeJsonFetch("/api/cmdb/sync", { method: "POST" });
+      loadCmdb();
+      showToast("CMDB Updated");
+    }
+
+    // --- 04 · DETECTIONS ---
+    async function loadAptSignatures() {
+      const d = await safeJsonFetch("/api/detections/apt-matches");
+      document.getElementById("apt-list").innerHTML = d.signatures.map(s => `
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
+          <div class="flex justify-between items-center"><span class="font-bold text-sm text-white">${escapeHtml(s.apt_group)}</span><span class="px-2 py-0.5 rounded bg-rose-950 border border-rose-500/40 text-rose-300 text-[10px] font-mono">${s.hit_count} matches</span></div>
+          <p class="text-xs text-slate-400">${escapeHtml(s.description)}</p>
+          <div class="flex flex-wrap gap-1">${s.techniques.map(t => `<span class="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 font-mono text-[10px] text-cyan-300">${escapeHtml(t)}</span>`).join("")}</div>
+        </div>`).join("");
+    }
+
+    async function loadAlertRules() {
+      const d = await safeJsonFetch("/api/detections/rules");
+      const warn = document.getElementById("rules-warning");
+      if (d.permission_warning) { warn.textContent = d.permission_warning; warn.classList.remove("hidden"); } else { warn.classList.add("hidden"); }
+      document.getElementById("rules-list").innerHTML = d.rules.map(r => `
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
+          <div class="flex justify-between text-xs"><span class="font-bold text-white">${escapeHtml(r.name)}</span><span class="font-mono ${r.enabled ? "text-emerald-400" : "text-slate-500"}">${r.enabled ? "Enabled" : "Disabled"} • ${escapeHtml(r.severity)}</span></div>
+          <pre class="p-2.5 rounded bg-black border border-slate-800 font-mono text-[11px] text-emerald-300 overflow-x-auto">${escapeHtml(r.query)}</pre>
+        </div>`).join("") || `<div class="text-xs text-slate-500">No rules returned.</div>`;
+    }
+
+    // --- 05 · SANDBOX ---
+    async function submitSandbox() {
+      const ticket_number = document.getElementById("sb-ticket").value.trim() || "MANUAL";
+      const artifact_type = document.getElementById("sb-type").value;
+      const artifact_value = document.getElementById("sb-input").value.trim();
+      if (!artifact_value) return showToast("Enter a URL or hash", true);
+      document.getElementById("sb-status").textContent = "Scanning...";
+      try {
+        const d = await safeJsonFetch("/api/sandbox/submit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ticket_number, artifact_type, artifact_value }),
+        });
+        document.getElementById("sb-status").textContent = d.state;
+        document.getElementById("sb-jobs").innerHTML = `<div class="p-3 rounded-lg bg-slate-950 border border-emerald-500/40 text-emerald-200">State: ${escapeHtml(d.state)} | Verdict: ${escapeHtml(d.verdict || "In Progress")} | Score: ${escapeHtml(d.threat_score ?? "-")} ${d.report_url ? `| <a href="${escapeHtml(d.report_url)}" target="_blank" class="underline text-cyan-400">Report ↗</a>` : ""}</div>`;
+      } catch (e) {
+        document.getElementById("sb-status").textContent = "Error";
+        showToast(e.message, true);
+      }
+    }
+
+    // Boot
+    loadOverview();
   </script>
 </body>
 </html>

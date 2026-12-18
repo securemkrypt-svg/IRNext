@@ -3,26 +3,30 @@ import time
 import uuid
 import asyncio
 import hashlib
-from datetime import datetime, timezone
 import json
 import math
+import csv
+import io
+from datetime import datetime, timezone, timedelta
 from typing import Optional, Literal
+
 import httpx
-from fastapi import FastAPI, HTTPException, Header, File, Form, UploadFile
+from fastapi import FastAPI, HTTPException, Header, File, Form, UploadFile, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse, FileResponse
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 from google.genai.errors import APIError
-import csv
-import io
-from fastapi.responses import StreamingResponse
-
 
 load_dotenv()
 
-app = FastAPI(title="MKRYPT SOC Portfolio Engine", version="3.1.0",redirect_slashes=False)
+app = FastAPI(
+    title="MKRYPT IRNext SOC Platform",
+    version="4.0.0",
+    redirect_slashes=False,
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -53,9 +57,53 @@ SENTINEL_BASE = (
 )
 SENTINEL_API_VER = "2025-09-01"
 COMPUTE_API_VER = "2024-07-01"
-SLA_BY_SEVERITY = {"High": 15, "Medium": 60, "Low": 240, "Informational": 480}
+SLA_BY_SEVERITY = {"Critical": 15, "High": 15, "Medium": 60, "Low": 240, "Informational": 480}
 
 gemini_client = genai.Client(api_key=GEMINI_KEY) if GEMINI_KEY else None
+
+# Built-in MITRE ATT&CK -> APT Mapping Dictionary
+APT_SIGNATURES = [
+    {
+        "apt_group": "APT29 (Cozy Bear / Midnight Blizzard)",
+        "origin": "Russia",
+        "tactics": ["Credential Access", "Initial Access", "Persistence", "Stealth"],
+        "techniques": ["T1110", "T1078", "T1566", "T1098"],
+        "keywords": ["brute", "password spray", "4625", "oauth", "token", "failed logon", "credential"],
+        "description": "Targets cloud identity, password spraying, and OAuth/token persistence.",
+    },
+    {
+        "apt_group": "APT28 (Fancy Bear / Forest Blizzard)",
+        "origin": "Russia",
+        "tactics": ["Initial Access", "Credential Access", "Execution"],
+        "techniques": ["T1110", "T1566.001", "T1059"],
+        "keywords": ["rdp", "ssh", "brute-force", "4625", "4624", "spearphish"],
+        "description": "Known for aggressive RDP/SSH brute-force campaigns and credential harvesting.",
+    },
+    {
+        "apt_group": "Lazarus Group (Diamond Sleet)",
+        "origin": "DPRK",
+        "tactics": ["Execution", "Defense Evasion", "Command and Control"],
+        "techniques": ["T1059.001", "T1027", "T1105", "T1204"],
+        "keywords": ["powershell", "encoded", "certutil", "curl", "wget", "trojan", "malicious"],
+        "description": "Deploys obfuscated PowerShell/script loaders and multi-stage malware.",
+    },
+    {
+        "apt_group": "Scattered Spider (Octo Tempest)",
+        "origin": "Global / eCrime",
+        "tactics": ["Initial Access", "Privilege Escalation", "Persistence"],
+        "techniques": ["T1078", "T1556", "T1136", "T1621"],
+        "keywords": ["admin", "administrator", "mfa", "session", "priv", "escalation", "group"],
+        "description": "Focuses on helpdesk social engineering, valid accounts, and MFA fatigue.",
+    },
+    {
+        "apt_group": "Volt Typhoon (Bronze Silhouette)",
+        "origin": "China",
+        "tactics": ["Discovery", "Lateral Movement", "Defense Evasion"],
+        "techniques": ["T1059", "T1047", "T1018", "T1003"],
+        "keywords": ["wmic", "ntds", "net.exe", "lateral", "living off the land", "recon"],
+        "description": "Relies heavily on living-off-the-land binaries (LOLBins) for stealthy persistence.",
+    },
+]
 
 def _cosine_similarity(v1: list[float], v2: list[float]) -> float:
     dot = sum(a * b for a, b in zip(v1, v2))
@@ -79,98 +127,6 @@ async def _get_embedding(text: str, task_type: str = "RETRIEVAL_DOCUMENT") -> Op
         return list(res.embeddings[0].values) if res.embeddings else None
     except Exception:
         return None
-
-async def _fetch_previous_occurrences(
-    incident_id: str,
-    title: str,
-    severity: str = "Medium",
-    description: str = "",
-    entities: list[str] = None,
-) -> dict:
-    await ensure_db()
-    entities = entities or []
-    raw_vals = [e.split(": ", 1)[-1].strip() for e in entities if e]
-
-    if not raw_vals:
-        ent_rows = await turso_exec(
-            "SELECT kind, value FROM incident_entities WHERE incident_id = ?",
-            [incident_id],
-        )
-        raw_vals = [r["value"] for r in ent_rows if r.get("value")]
-        entities = [f"{r['kind']}: {r['value']}" for r in ent_rows if r.get("value")]
-
-    exact_history = []
-    exact_ids = {incident_id}
-    if raw_vals:
-        placeholders = ",".join("?" for _ in raw_vals[:10])
-        raw_exact = await turso_exec(
-            f"""
-            SELECT ie.kind, ie.value, ir.incident_id,
-                   COALESCE(ir.ticket_number, CASE WHEN ts.incident_number IS NOT NULL THEN printf('INC-%05d', ts.incident_number) END) AS ticket_number,
-                   ir.title, ir.severity, ir.current_stage, ir.ai_verdict, ir.last_justification, ir.created_utc
-            FROM incident_entities ie
-            JOIN ir_lifecycle ir ON ie.incident_id = ir.incident_id
-            LEFT JOIN ticket_state ts ON ir.incident_id = ts.incident_id
-            WHERE ie.value IN ({placeholders}) AND ie.incident_id != ?
-            ORDER BY ir.created_utc DESC LIMIT 12
-            """,
-            raw_vals[:10] + [incident_id],
-        )
-        by_inc = {}
-        for row in raw_exact:
-            iid = row["incident_id"]
-            exact_ids.add(iid)
-            if iid not in by_inc:
-                by_inc[iid] = dict(row)
-            else:
-                by_inc[iid]["value"] = f"{by_inc[iid]['value']}, {row['value']}"
-        exact_history = list(by_inc.values())[:8]
-
-    query_text = f"Title: {title} | Severity: {severity} | Entities: {', '.join(entities)} | Desc: {description}"
-    query_vec = await _get_embedding(query_text, task_type="RETRIEVAL_QUERY")
-    rag_matches = []
-    if query_vec:
-        closed_rows = await turso_exec(
-            """
-            SELECT ir.incident_id,
-                   COALESCE(ir.ticket_number, CASE WHEN ts.incident_number IS NOT NULL THEN printf('INC-%05d', ts.incident_number) END) AS ticket_number,
-                   ir.title, ir.severity, ir.ai_verdict, ir.last_justification, ir.embedding_json, ir.resolved_utc
-            FROM ir_lifecycle ir
-            LEFT JOIN ticket_state ts ON ir.incident_id = ts.incident_id
-            WHERE ir.embedding_json IS NOT NULL AND ir.incident_id != ?
-            """,
-            [incident_id],
-        )
-        scored = []
-        for r in closed_rows:
-            if r["incident_id"] in exact_ids:
-                continue
-            try:
-                sim = _cosine_similarity(query_vec, json.loads(r["embedding_json"]))
-                if sim >= 0.55:
-                    scored.append((sim, r))
-            except Exception:
-                continue
-        scored.sort(key=lambda x: x[0], reverse=True)
-        rag_matches = [
-            {
-                "similarity": round(sim, 3),
-                "incident_id": r["incident_id"],
-                "ticket_number": r["ticket_number"],
-                "title": r["title"],
-                "severity": r["severity"],
-                "ai_verdict": r["ai_verdict"],
-                "resolution": r["last_justification"],
-                "resolved_utc": r["resolved_utc"],
-            }
-            for sim, r in scored[:5]
-        ]
-
-    return {
-        "incident_id": incident_id,
-        "exact_entity_matches": exact_history,
-        "rag_similar_cases": rag_matches,
-    }
 
 # --- 2. Turso HTTP Pipeline Client ---
 _db_initialized = False
@@ -239,10 +195,12 @@ async def ensure_db():
     await turso_batch([
         ("CREATE TABLE IF NOT EXISTS analysts (id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, email TEXT NOT NULL)", None),
         ("CREATE TABLE IF NOT EXISTS ticket_state (incident_id TEXT PRIMARY KEY, incident_number INTEGER, assigned_to TEXT DEFAULT 'T1-Triage-Bin', snow_state TEXT DEFAULT 'New', ai_analysis TEXT, updated_at TEXT)", None),
-        ("CREATE TABLE IF NOT EXISTS work_notes (id TEXT PRIMARY KEY, incident_id TEXT NOT NULL, author TEXT NOT NULL, note TEXT NOT NULL, synced_to_sentinel INTEGER DEFAULT 1, created_at TEXT NOT NULL)", None),
-        ("CREATE TABLE IF NOT EXISTS ir_lifecycle (incident_id TEXT PRIMARY KEY, ticket_number TEXT, title TEXT, severity TEXT DEFAULT 'Medium', assignee TEXT DEFAULT 'T1-Triage-Bin', current_stage TEXT DEFAULT 'Assignment', created_utc TEXT, assigned_utc TEXT, acknowledged_utc TEXT, contained_utc TEXT, eradicated_utc TEXT, resolved_utc TEXT, sla_minutes INTEGER DEFAULT 60, last_justification TEXT)", None),
+        ("CREATE TABLE IF NOT EXISTS work_notes (id TEXT PRIMARY KEY, incident_id TEXT NOT NULL, author TEXT NOT NULL, note TEXT NOT NULL, synced_to_sentinel INTEGER DEFAULT 0, sync_error TEXT, created_at TEXT NOT NULL)", None),
+        ("CREATE TABLE IF NOT EXISTS ir_lifecycle (incident_id TEXT PRIMARY KEY, ticket_number TEXT, title TEXT, severity TEXT DEFAULT 'Medium', assignee TEXT DEFAULT 'T1-Triage-Bin', current_stage TEXT DEFAULT 'Assignment', created_utc TEXT, assigned_utc TEXT, acknowledged_utc TEXT, contained_utc TEXT, eradicated_utc TEXT, resolved_utc TEXT, sla_minutes INTEGER DEFAULT 60, last_justification TEXT, ai_verdict TEXT, embedding_json TEXT)", None),
         ("CREATE TABLE IF NOT EXISTS incident_entities (id INTEGER PRIMARY KEY AUTOINCREMENT, incident_id TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, UNIQUE(incident_id, kind, value))", None),
-        ("CREATE TABLE IF NOT EXISTS sandbox_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_number TEXT NOT NULL, artifact_type TEXT NOT NULL, artifact_value TEXT NOT NULL, environment_id INTEGER NOT NULL, job_id TEXT, sha256 TEXT, state TEXT NOT NULL, verdict TEXT, threat_score INTEGER, vx_family TEXT, mitre_tags TEXT, report_url TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)", None),
+        ("CREATE TABLE IF NOT EXISTS sandbox_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, incident_id TEXT, ticket_number TEXT NOT NULL, artifact_type TEXT NOT NULL, artifact_value TEXT NOT NULL, environment_id INTEGER NOT NULL, job_id TEXT, sha256 TEXT, state TEXT NOT NULL, verdict TEXT, threat_score INTEGER, vx_family TEXT, mitre_tags TEXT, report_url TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)", None),
+        ("CREATE TABLE IF NOT EXISTS saved_hunts (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT, dialect TEXT DEFAULT 'KQL', query_text TEXT NOT NULL, mitre_tags TEXT DEFAULT '[]', created_by TEXT DEFAULT 'Analyst', created_at TEXT NOT NULL)", None),
+        ("CREATE TABLE IF NOT EXISTS cmdb_assets (hostname TEXT PRIMARY KEY, private_ip TEXT, os_name TEXT, owner TEXT DEFAULT 'Unassigned', criticality TEXT DEFAULT 'Medium', last_seen_utc TEXT, source TEXT DEFAULT 'Sentinel-Heartbeat', updated_at TEXT NOT NULL)", None),
         ("CREATE INDEX IF NOT EXISTS idx_sandbox_ticket ON sandbox_jobs(ticket_number)", None),
         ("INSERT OR IGNORE INTO analysts (id, name, role, email) VALUES (?, ?, ?, ?)", ["bin", "T1-Triage-Bin", "Unassigned Queue", "soc-queue@mkrypt.local"]),
         ("INSERT OR IGNORE INTO analysts (id, name, role, email) VALUES (?, ?, ?, ?)", ["mohan", "Mohan Krishna", "Senior Threat Detection Engineer", "mohan@mkrypt.local"]),
@@ -252,23 +210,13 @@ async def ensure_db():
         "ALTER TABLE ticket_state ADD COLUMN snow_state TEXT DEFAULT 'New'",
         "ALTER TABLE ir_lifecycle ADD COLUMN ai_verdict TEXT",
         "ALTER TABLE ir_lifecycle ADD COLUMN embedding_json TEXT",
+        "ALTER TABLE sandbox_jobs ADD COLUMN incident_id TEXT",
+        "ALTER TABLE work_notes ADD COLUMN sync_error TEXT",
     ):
         try:
             await turso_exec(alter_sql)
         except Exception:
             pass
-    try:
-        await turso_exec("""
-            UPDATE ir_lifecycle
-            SET ticket_number = (
-                SELECT printf('INC-%05d', ts.incident_number)
-                FROM ticket_state ts
-                WHERE ts.incident_id = ir_lifecycle.incident_id AND ts.incident_number IS NOT NULL
-            )
-            WHERE ticket_number IS NULL OR ticket_number = ''
-        """)
-    except Exception:
-        pass
     _db_initialized = True
 
 # --- 3. Azure OAuth2 & Fast KQL Runner ---
@@ -292,7 +240,7 @@ async def run_kql(query: str, timespan: str = "P7D") -> list[dict]:
     try:
         token = await get_azure_token("https://api.loganalytics.io/.default")
         url = f"https://api.loganalytics.io/v1/workspaces/{WS_ID}/query"
-        async with httpx.AsyncClient(timeout=8.0) as client:
+        async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(url, headers={"Authorization": f"Bearer {token}"}, json={"query": query, "timespan": timespan})
             if resp.status_code != 200:
                 return []
@@ -303,6 +251,37 @@ async def run_kql(query: str, timespan: str = "P7D") -> list[dict]:
             return [dict(zip(cols, row)) for row in tables[0]["rows"]]
     except Exception:
         return []
+
+# --- Non-Blocking Background Sentinel Comment Sync ---
+# synced_to_sentinel: 0 = pending/syncing, 1 = synced, -1 = failed
+async def _bg_sync_sentinel_comment(incident_id: str, comment_id: str, author: str, note: str):
+    try:
+        arm_token = await get_azure_token("https://management.azure.com/.default")
+        headers = {"Authorization": f"Bearer {arm_token}", "Content-Type": "application/json"}
+        async with httpx.AsyncClient(timeout=20) as client:
+            c_resp = await client.put(
+                f"{SENTINEL_BASE}/incidents/{incident_id}/comments/{comment_id}?api-version={SENTINEL_API_VER}",
+                headers=headers,
+                json={"properties": {"message": f"[MKRYPT SOC Portal - {author}] {note}"}},
+            )
+            if c_resp.status_code in (200, 201):
+                await turso_exec(
+                    "UPDATE work_notes SET synced_to_sentinel = 1, sync_error = NULL WHERE id = ?",
+                    [comment_id],
+                )
+            else:
+                await turso_exec(
+                    "UPDATE work_notes SET synced_to_sentinel = -1, sync_error = ? WHERE id = ?",
+                    [f"HTTP {c_resp.status_code}: {c_resp.text[:160]}", comment_id],
+                )
+    except Exception as exc:
+        try:
+            await turso_exec(
+                "UPDATE work_notes SET synced_to_sentinel = -1, sync_error = ? WHERE id = ?",
+                [str(exc)[:160], comment_id],
+            )
+        except Exception:
+            pass
 
 # --- 4. Schemas ---
 class AnalystRegisterRequest(BaseModel):
@@ -327,18 +306,40 @@ class StageTransitionRequest(BaseModel):
 class WorkNoteRequest(BaseModel):
     author: str = "SOC Analyst"
     note: str
-    new_status: Optional[str] = None
-    classification: str = "TruePositive"
 
 class KqlQueryRequest(BaseModel):
     query: str
     timespan: str = "PT24H"
 
 class SandboxSubmitRequest(BaseModel):
+    incident_id: Optional[str] = None
     ticket_number: str = Field(..., min_length=2, max_length=64)
     artifact_type: Literal["url", "hash"]
-    artifact_value: str = Field(..., min_length=5, max_length=2048)
+    artifact_value: str = Field(..., min_length=4, max_length=2048)
     environment_id: int = Field(default=160)
+
+class AskRagRequest(BaseModel):
+    question: str
+
+class SavedHuntRequest(BaseModel):
+    name: str
+    description: str = ""
+    dialect: str = "KQL"
+    query_text: str
+    mitre_tags: list[str] = []
+    created_by: str = "Analyst"
+
+class GenerateKqlRequest(BaseModel):
+    prompt: str
+
+class TranslateQueryRequest(BaseModel):
+    source_dialect: Literal["KQL", "SPL", "AQL"] = "KQL"
+    target_dialect: Literal["KQL", "SPL", "AQL"] = "SPL"
+    query: str
+
+class CmdbUpdateRequest(BaseModel):
+    owner: str
+    criticality: Literal["Critical", "High", "Medium", "Low"]
 
 # --- 5. Health & Analysts ---
 @app.get("/api/health")
@@ -369,7 +370,113 @@ async def register_analyst(body: AnalystRegisterRequest):
     await turso_exec("INSERT INTO analysts (id, name, role, email) VALUES (?, ?, ?, ?)", [analyst_id, name, body.role.strip(), email])
     return {"id": analyst_id, "name": name, "role": body.role.strip(), "email": email}
 
-# --- 6. Incidents, Entities, Assign-Once, IR Stage, Notes & AI Triage ---
+# --- 6. Overview Dashboard (Phase 1) ---
+@app.get("/api/dashboard/overview")
+async def get_dashboard_overview(
+    range: str = "7d",
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+):
+    await ensure_db()
+    now = datetime.now(timezone.utc)
+    if range == "24h":
+        start_dt, end_dt = now - timedelta(hours=24), now
+    elif range == "30d":
+        start_dt, end_dt = now - timedelta(days=30), now
+    elif range == "custom":
+        if not from_date or not to_date:
+            raise HTTPException(status_code=400, detail="Both from_date and to_date are required for custom range.")
+        try:
+            start_dt = datetime.fromisoformat(from_date if "T" in from_date else f"{from_date}T00:00:00+00:00")
+            end_dt = datetime.fromisoformat(to_date if "T" in to_date else f"{to_date}T23:59:59+00:00")
+            if start_dt.tzinfo is None: start_dt = start_dt.replace(tzinfo=timezone.utc)
+            if end_dt.tzinfo is None: end_dt = end_dt.replace(tzinfo=timezone.utc)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
+        if start_dt > end_dt:
+            raise HTTPException(status_code=400, detail="Start date must be before or equal to end date.")
+        if start_dt > now:
+            raise HTTPException(status_code=400, detail="Start date cannot be in the future.")
+        end_dt = min(end_dt, now)
+    else:
+        start_dt, end_dt = now - timedelta(days=7), now
+
+    start_iso, end_iso = start_dt.isoformat(), end_dt.isoformat()
+    rows, sb_rows = await turso_batch([
+        (
+            """
+            SELECT incident_id, ticket_number, title, severity, current_stage,
+                   ai_verdict, created_utc, resolved_utc
+            FROM ir_lifecycle
+            WHERE (created_utc >= ? AND created_utc <= ?) OR created_utc IS NULL
+            """,
+            [start_iso, end_iso],
+        ),
+        (
+            "SELECT mitre_tags FROM sandbox_jobs WHERE created_at >= ? AND created_at <= ?",
+            [start_iso, end_iso],
+        ),
+    ])
+
+    open_alerts = sum(1 for r in rows if (r.get("current_stage") or "Assignment") != "Resolution")
+    open_critical = sum(
+        1 for r in rows
+        if (r.get("current_stage") or "Assignment") != "Resolution"
+        and (r.get("severity") or "") in ("High", "Critical")
+    )
+    closed_rows = [r for r in rows if r.get("current_stage") == "Resolution"]
+
+    top_alerts_map = {}
+    for r in rows:
+        t = r.get("title") or "Untitled Alert"
+        top_alerts_map[t] = top_alerts_map.get(t, 0) + 1
+    top_alerts = sorted(
+        [{"title": k, "count": v} for k, v in top_alerts_map.items()],
+        key=lambda x: x["count"],
+        reverse=True,
+    )[:8]
+
+    closed_status = {"True Positive": 0, "Benign Positive": 0, "False Positive": 0, "Other": 0}
+    for r in closed_rows:
+        v = r.get("ai_verdict") or "Other"
+        if v in closed_status:
+            closed_status[v] += 1
+        else:
+            closed_status["Other"] += 1
+
+    mitre_counts = {}
+    for r in sb_rows:
+        try:
+            for tag in json.loads(r.get("mitre_tags") or "[]"):
+                mitre_counts[tag] = mitre_counts.get(tag, 0) + 1
+        except Exception:
+            pass
+    for r in rows:
+        txt = (r.get("title") or "").lower()
+        for sig in APT_SIGNATURES:
+            if any(kw in txt for kw in sig["keywords"]):
+                for tac in sig["tactics"][:2]:
+                    mitre_counts[tac] = mitre_counts.get(tac, 0) + 1
+    top_mitre = sorted(
+        [{"tactic": k, "count": v} for k, v in mitre_counts.items()],
+        key=lambda x: x["count"],
+        reverse=True,
+    )[:8]
+
+    return {
+        "range": range,
+        "from_utc": start_iso,
+        "to_utc": end_iso,
+        "total_incidents": len(rows),
+        "open_alerts": open_alerts,
+        "open_critical": open_critical,
+        "closed_count": len(closed_rows),
+        "top_alerts": top_alerts,
+        "top_mitre": top_mitre,
+        "closed_status": closed_status,
+    }
+
+# --- 7. Incidents, Non-Blocking Notes, Lifecycle & AI Triage ---
 @app.get("/api/incidents")
 async def list_incidents():
     await ensure_db()
@@ -396,9 +503,12 @@ async def list_incidents():
     new_seeds = []
     for item in items:
         inc_id = item["name"]
+        props = item["properties"]
+        inc_num = props.get("incidentNumber", 0)
+        sev = props.get("severity", "Medium")
         if inc_id not in ticket_map:
-            inc_num = item["properties"].get("incidentNumber", 0)
             new_seeds.append(("INSERT OR IGNORE INTO ticket_state (incident_id, incident_number, updated_at) VALUES (?, ?, ?)", [inc_id, inc_num, now_iso]))
+            new_seeds.append(("INSERT OR IGNORE INTO ir_lifecycle (incident_id, ticket_number, title, severity, created_utc, sla_minutes) VALUES (?, ?, ?, ?, ?, ?)", [inc_id, f"INC-{inc_num:05d}", props.get("title"), sev, props.get("createdTimeUtc"), SLA_BY_SEVERITY.get(sev, 60)]))
             ticket_map[inc_id] = {"incident_id": inc_id, "incident_number": inc_num, "assigned_to": "T1-Triage-Bin", "snow_state": "New", "ai_analysis": None}
     if new_seeds:
         await turso_batch(new_seeds)
@@ -454,10 +564,7 @@ async def get_incident_entities(incident_id: str):
         if parsed:
             await ensure_db()
             await turso_batch([
-                (
-                    "INSERT OR IGNORE INTO incident_entities (incident_id, kind, value) VALUES (?, ?, ?)",
-                    [incident_id, e["kind"], str(e["value"])],
-                )
+                ("INSERT OR IGNORE INTO incident_entities (incident_id, kind, value) VALUES (?, ?, ?)", [incident_id, e["kind"], str(e["value"])])
                 for e in parsed if e.get("value")
             ])
         return {"entities": parsed}
@@ -475,8 +582,29 @@ async def assign_incident_once(incident_id: str, body: AssignRequest):
     ])
     return {"incident_id": incident_id, "assigned_to": body.assignee}
 
+@app.post("/api/incidents/{incident_id}/notes")
+async def add_nonblocking_work_note(incident_id: str, body: WorkNoteRequest, background_tasks: BackgroundTasks):
+    await ensure_db()
+    comment_id = str(uuid.uuid4())
+    now_iso = datetime.now(timezone.utc).isoformat()
+    # Save instantly to Turso with synced_to_sentinel = 0 (pending)
+    await turso_exec(
+        "INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, sync_error, created_at) VALUES (?, ?, ?, ?, 0, NULL, ?)",
+        [comment_id, incident_id, body.author, body.note, now_iso],
+    )
+    # Push to Sentinel asynchronously in background so analyst UI never hangs
+    background_tasks.add_task(_bg_sync_sentinel_comment, incident_id, comment_id, body.author, body.note)
+    return {
+        "id": comment_id,
+        "incident_id": incident_id,
+        "author": body.author,
+        "note": body.note,
+        "synced_to_sentinel": 0,
+        "created_at": now_iso,
+    }
+
 @app.post("/api/incidents/{incident_id}/stage")
-async def transition_ir_stage(incident_id: str, body: StageTransitionRequest):
+async def transition_ir_stage(incident_id: str, body: StageTransitionRequest, background_tasks: BackgroundTasks):
     await ensure_db()
     if len(body.justification.strip()) < 5:
         raise HTTPException(status_code=400, detail="Proper justification (min 5 characters) is required")
@@ -489,69 +617,68 @@ async def transition_ir_stage(incident_id: str, body: StageTransitionRequest):
     sla_mins = SLA_BY_SEVERITY.get(body.severity, 60)
     comment_id = str(uuid.uuid4())
     note_msg = f"[IR Phase: {body.target_stage}] Assignee: {body.assignee} | Justification: {body.justification.strip()}"
-    arm_token = await get_azure_token("https://management.azure.com/.default")
-    headers = {"Authorization": f"Bearer {arm_token}", "Content-Type": "application/json"}
-    inc_url = f"{SENTINEL_BASE}/incidents/{incident_id}?api-version={SENTINEL_API_VER}"
-
-    async with httpx.AsyncClient(timeout=25) as client:
-        c_resp = await client.put(f"{SENTINEL_BASE}/incidents/{incident_id}/comments/{comment_id}?api-version={SENTINEL_API_VER}", headers=headers, json={"properties": {"message": f"[MKRYPT SOC Portal - {body.assignee}] {note_msg}"}})
-        if c_resp.status_code not in (200, 201):
-            raise HTTPException(status_code=c_resp.status_code, detail=f"Sentinel comment sync failed: {c_resp.text}")
-        get_inc = await client.get(inc_url, headers=headers)
-        if get_inc.status_code != 200:
-            raise HTTPException(status_code=get_inc.status_code, detail=f"Sentinel lookup failed: {get_inc.text}")
-        inc_payload = get_inc.json()
-        props = inc_payload["properties"]
-        if body.target_stage == "Resolution":
-            props["status"] = "Closed"
-            props["classification"] = body.classification
-            props["classificationReason"] = body.classification_reason
-            props["classificationComment"] = f"[{body.assignee}] {body.justification.strip()}"
-        elif props.get("status") == "New":
-            props["status"] = "Active"
-        put_inc = await client.put(inc_url, headers=headers, json={"etag": inc_payload.get("etag"), "properties": props})
-        if put_inc.status_code not in (200, 201):
-            raise HTTPException(status_code=put_inc.status_code, detail=f"Sentinel sync failed: {put_inc.text}")
 
     await turso_batch([
         ("INSERT INTO ir_lifecycle (incident_id, ticket_number, title, severity, assignee, current_stage, created_utc, sla_minutes, last_justification) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(incident_id) DO UPDATE SET ticket_number = COALESCE(NULLIF(ir_lifecycle.ticket_number, ''), excluded.ticket_number), title = COALESCE(NULLIF(ir_lifecycle.title, ''), excluded.title), severity = COALESCE(NULLIF(ir_lifecycle.severity, ''), excluded.severity), created_utc = COALESCE(ir_lifecycle.created_utc, excluded.created_utc), assignee = excluded.assignee, current_stage = excluded.current_stage, last_justification = excluded.last_justification", [incident_id, body.ticket_number, body.title, body.severity, body.assignee, body.target_stage, body.created_utc or now_iso, sla_mins, body.justification.strip()]),
         (f"UPDATE ir_lifecycle SET {col} = COALESCE({col}, ?) WHERE incident_id = ?", [now_iso, incident_id]),
         ("UPDATE ticket_state SET assigned_to = ?, snow_state = ?, updated_at = ? WHERE incident_id = ?", [body.assignee, "Resolved" if body.target_stage == "Resolution" else "In Progress", now_iso, incident_id]),
-        ("INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, created_at) VALUES (?, ?, ?, ?, 1, ?)", [comment_id, incident_id, body.assignee, note_msg, now_iso]),
+        ("INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, sync_error, created_at) VALUES (?, ?, ?, ?, 0, NULL, ?)", [comment_id, incident_id, body.assignee, note_msg, now_iso]),
     ])
-    if body.target_stage == "Resolution":
-        ent_rows = await turso_exec(
-            "SELECT kind, value FROM incident_entities WHERE incident_id = ?",
-            [incident_id],
-        )
-        ent_str = ", ".join(f"{r['kind']}:{r['value']}" for r in ent_rows)
-        doc_text = (
-            f"Title: {body.title or incident_id} | Severity: {body.severity} | "
-            f"Entities: {ent_str or 'None'} | Resolution: {body.justification.strip()}"
-        )
-        vec = await _get_embedding(doc_text, task_type="RETRIEVAL_DOCUMENT")
-        if vec:
-            await turso_exec(
-                "UPDATE ir_lifecycle SET embedding_json = ? WHERE incident_id = ?",
-                [json.dumps(vec), incident_id],
-            )
-    return {"status": "Synced to Sentinel", "ir_stage": body.target_stage, "sentinel_status": props["status"]}
 
-@app.post("/api/incidents/{incident_id}/notes")
-async def add_bidirectional_work_note(incident_id: str, body: WorkNoteRequest):
+    background_tasks.add_task(_bg_sync_sentinel_comment, incident_id, comment_id, body.assignee, note_msg)
+    return {"status": "Saved (syncing to Sentinel)", "ir_stage": body.target_stage, "comment_id": comment_id}
+
+# --- 8. AI Triage & RAG History ---
+async def _fetch_previous_occurrences(incident_id: str, title: str, severity: str = "Medium", description: str = "", entities: list[str] = None) -> dict:
     await ensure_db()
-    arm_token = await get_azure_token("https://management.azure.com/.default")
-    headers = {"Authorization": f"Bearer {arm_token}", "Content-Type": "application/json"}
-    comment_id = str(uuid.uuid4())
-    now_iso = datetime.now(timezone.utc).isoformat()
+    entities = entities or []
+    raw_vals = [e.split(": ", 1)[-1].strip() for e in entities if e]
+    if not raw_vals:
+        ent_rows = await turso_exec("SELECT kind, value FROM incident_entities WHERE incident_id = ?", [incident_id])
+        raw_vals = [r["value"] for r in ent_rows if r.get("value")]
+        entities = [f"{r['kind']}: {r['value']}" for r in ent_rows if r.get("value")]
 
-    async with httpx.AsyncClient(timeout=20) as client:
-        c_resp = await client.put(f"{SENTINEL_BASE}/incidents/{incident_id}/comments/{comment_id}?api-version={SENTINEL_API_VER}", headers=headers, json={"properties": {"message": f"[MKRYPT SOC Portal - {body.author}] {body.note}"}})
-        if c_resp.status_code not in (200, 201):
-            raise HTTPException(status_code=c_resp.status_code, detail=f"Sentinel comment failed: {c_resp.text}")
+    exact_history, exact_ids = [], {incident_id}
+    if raw_vals:
+        placeholders = ",".join("?" for _ in raw_vals[:10])
+        raw_exact = await turso_exec(
+            f"""
+            SELECT ie.kind, ie.value, ir.incident_id, ir.ticket_number, ir.title, ir.severity,
+                   ir.current_stage, ir.ai_verdict, ir.last_justification, ir.created_utc
+            FROM incident_entities ie
+            JOIN ir_lifecycle ir ON ie.incident_id = ir.incident_id
+            WHERE ie.value IN ({placeholders}) AND ie.incident_id != ?
+            ORDER BY ir.created_utc DESC LIMIT 10
+            """,
+            raw_vals[:10] + [incident_id],
+        )
+        by_inc = {}
+        for row in raw_exact:
+            iid = row["incident_id"]
+            exact_ids.add(iid)
+            if iid not in by_inc: by_inc[iid] = dict(row)
+        exact_history = list(by_inc.values())[:6]
 
-    await turso_exec("INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, created_at) VALUES (?, ?, ?, ?, 1, ?)", [comment_id, incident_id, body.author, body.note, now_iso])
-    return {"status": "Synced to Sentinel", "comment_id": comment_id}
+    sandbox_history = await turso_exec(
+        "SELECT ticket_number, artifact_type, artifact_value, verdict, threat_score, vx_family, report_url FROM sandbox_jobs WHERE incident_id = ? AND state = 'SUCCESS' ORDER BY id DESC LIMIT 10",
+        [incident_id],
+    )
+
+    rag_matches = []
+    query_vec = await _get_embedding(f"Title: {title} | Severity: {severity} | Entities: {', '.join(entities)} | Desc: {description}", "RETRIEVAL_QUERY")
+    if query_vec:
+        closed_rows = await turso_exec("SELECT incident_id, ticket_number, title, severity, ai_verdict, last_justification, embedding_json FROM ir_lifecycle WHERE embedding_json IS NOT NULL AND incident_id != ?", [incident_id])
+        scored = []
+        for r in closed_rows:
+            if r["incident_id"] in exact_ids: continue
+            try:
+                sim = _cosine_similarity(query_vec, json.loads(r["embedding_json"]))
+                if sim >= 0.55: scored.append((sim, r))
+            except Exception: continue
+        scored.sort(key=lambda x: x[0], reverse=True)
+        rag_matches = [{"similarity": round(sim, 3), "incident_id": r["incident_id"], "ticket_number": r["ticket_number"], "title": r["title"], "ai_verdict": r["ai_verdict"], "resolution": r["last_justification"]} for sim, r in scored[:5]]
+
+    return {"incident_id": incident_id, "exact_entity_matches": exact_history, "rag_similar_cases": rag_matches, "sandbox_detonations": sandbox_history}
 
 class PreviousOccurrencesRequest(BaseModel):
     title: str = ""
@@ -561,91 +688,7 @@ class PreviousOccurrencesRequest(BaseModel):
 
 @app.post("/api/incidents/{incident_id}/previous-occurrences")
 async def get_previous_occurrences(incident_id: str, body: PreviousOccurrencesRequest):
-    return await _fetch_previous_occurrences(
-        incident_id=incident_id,
-        title=body.title,
-        severity=body.severity,
-        description=body.description,
-        entities=body.entities,
-    )
-
-class AiInvestigateRequest(BaseModel):
-    title: str
-    severity: str = "Medium"
-    description: str = ""
-    entities: list[str] = []
-    entity_logs: list[dict] = []
-    related_alerts: list[dict] = []
-    previous_occurrences: Optional[dict] = None
-
-
-@app.post("/api/incidents/{incident_id}/triage-context")
-async def get_triage_context(incident_id: str):
-    arm_token = await get_azure_token("https://management.azure.com/.default")
-    headers = {"Authorization": f"Bearer {arm_token}"}
-    inc_url = f"{SENTINEL_BASE}/incidents/{incident_id}?api-version={SENTINEL_API_VER}"
-    ent_url = f"{SENTINEL_BASE}/incidents/{incident_id}/entities?api-version={SENTINEL_API_VER}"
-
-    async with httpx.AsyncClient(timeout=10) as client:
-        inc_resp, ent_resp = await asyncio.gather(
-            client.get(inc_url, headers=headers),
-            client.post(ent_url, headers=headers),
-        )
-        if inc_resp.status_code != 200:
-            raise HTTPException(status_code=inc_resp.status_code, detail=f"Incident lookup failed: {inc_resp.text}")
-        inc = inc_resp.json()["properties"]
-        raw_entities = ent_resp.json().get("entities", []) if ent_resp.status_code == 200 else []
-
-    entity_values, entity_summary = [], []
-    for e in raw_entities:
-        kind = e.get("kind", "Entity")
-        p = e.get("properties", {})
-        val = p.get("address") or p.get("accountName") or p.get("hostName") or p.get("url") or p.get("friendlyName")
-        if val:
-            clean_val = str(val).replace("'", "''").strip()
-            if clean_val and clean_val not in entity_values:
-                entity_values.append(clean_val)
-                entity_summary.append(f"{kind}: {clean_val}")
-
-    if entity_values:
-        kql_list = ", ".join(f"'{v}'" for v in entity_values[:10])
-        entity_kql = f"""
-        union isfuzzy=true
-          (SecurityEvent | where TimeGenerated > ago(24h) | where IpAddress has_any ({kql_list}) or TargetAccount has_any ({kql_list}) or Computer has_any ({kql_list}) | project TimeGenerated, Table="SecurityEvent", Computer, Account=TargetAccount, IP=IpAddress, Detail=Activity),
-          (Syslog | where TimeGenerated > ago(24h) | where SyslogMessage has_any ({kql_list}) or Computer has_any ({kql_list}) | project TimeGenerated, Table="Syslog", Computer, Account="", IP="", Detail=SyslogMessage)
-        | top 20 by TimeGenerated desc
-        """
-        related_kql = f"""
-        SecurityAlert
-        | where TimeGenerated > ago(7d)
-        | where Entities has_any ({kql_list}) or AlertName has_any ({kql_list})
-        | summarize Count=count(), LastSeen=max(TimeGenerated) by AlertName, AlertSeverity
-        | top 10 by Count desc
-        """
-    else:
-        entity_kql = """
-        union isfuzzy=true
-          (SecurityEvent | where TimeGenerated > ago(1h) | project TimeGenerated, Table="SecurityEvent", Computer, Detail=Activity),
-          (Syslog | where TimeGenerated > ago(1h) | project TimeGenerated, Table="Syslog", Computer, Detail=SyslogMessage)
-        | top 15 by TimeGenerated desc
-        """
-        related_kql = "SecurityAlert | where TimeGenerated > ago(24h) | summarize Count=count() by AlertName, AlertSeverity | top 10 by Count desc"
-
-    entity_logs, related_alerts = await asyncio.gather(
-        run_kql(entity_kql, "P1D"),
-        run_kql(related_kql, "P7D"),
-    )
-
-    return {
-        "incident_id": incident_id,
-        "title": inc.get("title", ""),
-        "severity": inc.get("severity", "Medium"),
-        "description": inc.get("description", ""),
-        "entities": entity_summary,
-        "entity_logs": entity_logs,
-        "related_alerts": related_alerts,
-    }
-
+    return await _fetch_previous_occurrences(incident_id, body.title, body.severity, body.description, body.entities)
 
 class StructuredTriage(BaseModel):
     verdict: Literal["True Positive", "Benign Positive", "False Positive", "Needs Investigation"]
@@ -656,71 +699,48 @@ class StructuredTriage(BaseModel):
     containment_steps: list[str]
     kql_hunt_query: str
 
+class AiInvestigateRequest(BaseModel):
+    title: str
+    severity: str = "Medium"
+    description: str = ""
+    entities: list[str] = []
+    entity_logs: list[dict] = []
+    related_alerts: list[dict] = []
+    previous_occurrences: Optional[dict] = None
+
 @app.post("/api/incidents/{incident_id}/ai-investigate")
 async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
     await ensure_db()
     if not gemini_client:
-        raise HTTPException(status_code=500, detail="GEMINI_API_KEY is missing in Vercel environment variables")
-
-    if body.previous_occurrences:
-        exact_history = body.previous_occurrences.get("exact_entity_matches", [])
-        rag_matches = body.previous_occurrences.get("rag_similar_cases", [])
-    else:
-        prev = await _fetch_previous_occurrences(
-            incident_id=incident_id,
-            title=body.title,
-            severity=body.severity,
-            description=body.description,
-            entities=body.entities,
-        )
-        exact_history = prev["exact_entity_matches"]
-        rag_matches = prev["rag_similar_cases"]
-
+        raise HTTPException(status_code=500, detail="GEMINI_API_KEY missing")
+    prev = body.previous_occurrences or await _fetch_previous_occurrences(incident_id, body.title, body.severity, body.description, body.entities)
     prompt = (
-        f"You are a Senior SOC Analyst. Triage Sentinel Incident '{body.title}' "
-        f"(Severity: {body.severity}, Description: {body.description}).\n"
-        f"Mapped Entities: {', '.join(body.entities) or 'None'}\n\n"
-        f"Exact Entity History in DB:\n{exact_history or 'None'}\n\n"
-        f"Semantically Similar Past Closed Cases (RAG):\n{rag_matches or 'None'}\n\n"
-        f"Entity-Scoped Logs (Last 24h):\n{body.entity_logs[:10]}\n\n"
-        f"Related Alerts (Last 7d):\n{body.related_alerts[:5]}"
+        f"You are a Senior SOC Analyst. Triage '{body.title}' (Severity: {body.severity}).\n"
+        f"Entities: {', '.join(body.entities) or 'None'}\n"
+        f"Sandbox Hits: {prev.get('sandbox_detonations') or 'None'}\n"
+        f"Exact History: {prev.get('exact_entity_matches') or 'None'}\n"
+        f"RAG Similar: {prev.get('rag_similar_cases') or 'None'}\n"
+        f"Logs: {body.entity_logs[:8]}"
     )
-
-    structured_obj, last_status, errors = None, 502, []
-    for model_name in ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash"):
+    structured_obj, err = None, ""
+    for model_name in ("gemini-2.5-flash-lite", "gemini-2.5-flash"):
         try:
             ai_resp = await asyncio.wait_for(
                 asyncio.to_thread(
                     gemini_client.models.generate_content,
                     model=model_name,
                     contents=prompt,
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        response_schema=StructuredTriage,
-                        temperature=0.1,
-                        max_output_tokens=1024,
-                    ),
+                    config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=StructuredTriage, temperature=0.1, max_output_tokens=1024),
                 ),
-                timeout=15.0,
+                timeout=18.0,
             )
             if ai_resp and ai_resp.text:
                 structured_obj = StructuredTriage.model_validate_json(ai_resp.text)
                 break
-        except asyncio.TimeoutError:
-            last_status = 504
-            errors.append(f"[{model_name}] Timed out after 15s")
-        except APIError as api_exc:
-            last_status = api_exc.code or 502
-            errors.append(f"[{model_name}] {api_exc.message or str(api_exc)}")
-            if last_status in (400, 401, 403, 429):
-                break
         except Exception as exc:
-            last_status = 500
-            errors.append(f"[{model_name}] {str(exc)}")
-
-    last_error = " | ".join(errors) or "Unknown Gemini error"
+            err = str(exc)
     if not structured_obj:
-        raise HTTPException(status_code=last_status, detail=last_error)
+        raise HTTPException(status_code=502, detail=f"Gemini triage failed: {err}")
 
     analysis_text = (
         f"**Verdict:** {structured_obj.verdict} ({structured_obj.confidence} Confidence)\n\n"
@@ -730,528 +750,309 @@ async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
         f"**Containment Steps:**\n" + "\n".join(f"- {s}" for s in structured_obj.containment_steps) +
         f"\n\n**KQL Hunt Query:**\n```kql\n{structured_obj.kql_hunt_query}\n```"
     )
-    now_iso = datetime.now(timezone.utc).isoformat()
     await turso_batch([
-        ("UPDATE ticket_state SET ai_analysis = ?, updated_at = ? WHERE incident_id = ?", [analysis_text, now_iso, incident_id]),
+        ("UPDATE ticket_state SET ai_analysis = ?, updated_at = ? WHERE incident_id = ?", [analysis_text, datetime.now(timezone.utc).isoformat(), incident_id]),
         ("UPDATE ir_lifecycle SET ai_verdict = ? WHERE incident_id = ?", [structured_obj.verdict, incident_id]),
     ])
-    return {
-        "incident_id": incident_id,
-        "ai_analysis": analysis_text,
-        "structured_triage": structured_obj.model_dump(),
-        "rag_matches": rag_matches,
-    }
+    return {"incident_id": incident_id, "ai_analysis": analysis_text, "structured_triage": structured_obj.model_dump()}
 
-# --- 7. Metrics, Topology, VMs & KQL ---
-@app.get("/api/metrics")
-async def get_soc_metrics():
+# --- 9. Phase 2: Hunt & Investigate (Ask RAG, Saved Hunts, KQL Gen, Query Builder) ---
+@app.post("/api/hunt/ask")
+async def ask_ai_rag(body: AskRagRequest):
     await ensure_db()
-    rows = await turso_exec("""
-        SELECT ir.incident_id,
-               COALESCE(ir.ticket_number, CASE WHEN ts.incident_number IS NOT NULL THEN printf('INC-%05d', ts.incident_number) END) AS ticket_number,
-               ir.title, ir.severity, ir.assignee, ir.current_stage,
-               ir.created_utc, ir.assigned_utc, ir.acknowledged_utc, ir.contained_utc, ir.resolved_utc, ir.sla_minutes
-        FROM ir_lifecycle ir
-        LEFT JOIN ticket_state ts ON ir.incident_id = ts.incident_id
-    """)
-    mtta, mtti, mttr, ledger, met, breached, now = [], [], [], [], 0, 0, datetime.now(timezone.utc)
-    parse_ts = lambda v: datetime.fromisoformat(v.replace("Z", "+00:00")) if v else None
-    for r in rows:
-        t0 = parse_ts(r["created_utc"] or r["assigned_utc"])
-        if not t0: continue
-        t_ack, t_cnt, t_res = parse_ts(r["acknowledged_utc"]), parse_ts(r["contained_utc"]), parse_ts(r["resolved_utc"])
-        ack_m = round(max(0.1, (t_ack - t0).total_seconds() / 60), 1) if t_ack else None
-        cnt_m = round(max(0.1, (t_cnt - t0).total_seconds() / 60), 1) if t_cnt else None
-        res_m = round(max(0.1, (t_res - t0).total_seconds() / 60), 1) if t_res else None
-        elapsed_m = round(max(0.1, ((t_res or now) - t0).total_seconds() / 60), 1)
-        if ack_m is not None: mtta.append(ack_m)
-        if cnt_m is not None: mtti.append(cnt_m)
-        if res_m is not None: mttr.append(res_m)
-        sla_m = r["sla_minutes"] or 60
-        is_b = (ack_m if ack_m is not None else elapsed_m) > sla_m
-        breached += int(is_b); met += int(not is_b)
-        ledger.append({"incident_id": r["incident_id"], "ticket_number": r["ticket_number"] or r["incident_id"][:8], "title": r["title"] or r["incident_id"], "severity": r["severity"], "assignee": r["assignee"], "stage": r["current_stage"], "sla_minutes": sla_m, "ack_mins": ack_m, "contain_mins": cnt_m, "resolve_mins": res_m, "sla_status": "BREACHED" if is_b else "WITHIN SLA"})
-    total = len(ledger)
-    return {"mtta_mins": round(sum(mtta)/len(mtta), 1) if mtta else 0.0, "mtti_mins": round(sum(mtti)/len(mtti), 1) if mtti else 0.0, "mttr_mins": round(sum(mttr)/len(mttr), 1) if mttr else 0.0, "total_tracked": total, "sla_met": met, "sla_breached": breached, "sla_compliance_pct": round((met/total)*100, 1) if total else 100.0, "ledger": ledger}
-
-@app.get("/api/lab/topology")
-async def get_lab_topology():
-    arm_token = await get_azure_token("https://management.azure.com/.default")
-    headers = {"Authorization": f"Bearer {arm_token}"}
-    async def vm_status(name: str, ip: str, os_type: str):
-        async with httpx.AsyncClient(timeout=15) as client:
-            r = await client.get(f"{ARM_BASE}/providers/Microsoft.Compute/virtualMachines/{name}/instanceView?api-version={COMPUTE_API_VER}", headers=headers)
-            power = next((s["displayStatus"] for s in r.json().get("statuses", []) if s.get("code", "").startswith("PowerState/")), "Unknown") if r.status_code == 200 else "Unknown"
-            return {"name": name, "os": os_type, "private_ip": ip, "power_state": power, "protected": name == "VM-1"}
-    vms, hb = await asyncio.gather(asyncio.gather(vm_status("VM-1", "172.16.0.4", "Ubuntu Linux (B2)"), vm_status("Win-Victim-01", "172.16.0.5", "Windows Server 2022")), run_kql("Heartbeat | summarize LastSeen=max(TimeGenerated) by Computer", "PT24H"))
-    return {"resource_group": RG, "region": "East Asia", "virtual_machines": vms, "connected_agents_24h": hb}
-
-@app.post("/api/vms/{vm_name}/{action}")
-async def control_vm_power(vm_name: str, action: str, x_admin_secret: Optional[str] = Header(default=None)):
-    if vm_name not in {"VM-1", "Win-Victim-01"} or action not in {"start", "deallocate"}:
-        raise HTTPException(status_code=400, detail="Invalid VM or action")
-    if vm_name == "VM-1" and action == "deallocate" and x_admin_secret != VM_ADMIN_SECRET:
-        raise HTTPException(status_code=403, detail="Admin Secret Key required to deallocate VM-1")
-    arm_token = await get_azure_token("https://management.azure.com/.default")
-    async with httpx.AsyncClient(timeout=20) as client:
-        resp = await client.post(f"{ARM_BASE}/providers/Microsoft.Compute/virtualMachines/{vm_name}/{action}?api-version={COMPUTE_API_VER}", headers={"Authorization": f"Bearer {arm_token}"})
-        if resp.status_code not in (200, 202):
-            raise HTTPException(status_code=resp.status_code, detail=resp.text)
-    return {"vm": vm_name, "action": action, "status": "Accepted"}
-
-@app.get("/api/incidents/export")
-async def export_incident_data(
-    severity: Optional[str] = None,
-    stage: Optional[str] = None,
-    assignee: Optional[str] = None,
-    from_date: Optional[str] = None,
-    to_date: Optional[str] = None,
-    format: str = "csv",
-):
-    await ensure_db()
-    clauses, params = [], []
-    if severity and severity != "ALL":
-        clauses.append("ir.severity = ?")
-        params.append(severity)
-    if stage and stage != "ALL":
-        clauses.append("ir.current_stage = ?")
-        params.append(stage)
-    if assignee and assignee != "ALL":
-        clauses.append("ir.assignee = ?")
-        params.append(assignee)
-    if from_date:
-        clauses.append("ir.created_utc >= ?")
-        params.append(from_date)
-    if to_date:
-        clauses.append("ir.created_utc <= ?")
-        params.append(to_date if "T" in to_date else f"{to_date}T23:59:59Z")
-
-    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-
-    rows = await turso_exec(f"""
-        SELECT
-            ir.incident_id,
-            COALESCE(ir.ticket_number, CASE WHEN ts.incident_number IS NOT NULL THEN printf('INC-%05d', ts.incident_number) END) AS ticket_number,
-            ir.title, ir.severity,
-            ir.assignee, ir.current_stage, ir.sla_minutes,
-            ir.created_utc, ir.assigned_utc, ir.acknowledged_utc,
-            ir.contained_utc, ir.eradicated_utc, ir.resolved_utc,
-            ir.last_justification AS resolution_justification,
-            ir.ai_verdict,
-            ts.snow_state,
-            (SELECT GROUP_CONCAT(kind || ': ' || value, ' | ')
-             FROM incident_entities ie WHERE ie.incident_id = ir.incident_id) AS entities,
-            (SELECT GROUP_CONCAT('[' || author || ' @ ' || created_at || '] ' || note, ' || ')
-             FROM work_notes wn WHERE wn.incident_id = ir.incident_id) AS case_notes
-        FROM ir_lifecycle ir
-        LEFT JOIN ticket_state ts ON ir.incident_id = ts.incident_id
-        {where_sql}
-        ORDER BY ir.created_utc DESC
-    """, params)
-
-    if format.lower() == "json":
-        return {"count": len(rows), "incidents": rows}
-
-    buf = io.StringIO()
-    fieldnames = [
-        "ticket_number", "incident_id", "title", "severity", "assignee",
-        "current_stage", "snow_state", "sla_minutes", "created_utc",
-        "assigned_utc", "acknowledged_utc", "contained_utc", "eradicated_utc",
-        "resolved_utc", "ai_verdict", "resolution_justification", "entities", "case_notes"
-    ]
-    writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
-    writer.writeheader()
-    writer.writerows(rows)
-    buf.seek(0)
-
-    return StreamingResponse(
-        iter([buf.getvalue()]),
-        media_type="text/csv",
-        headers={"Content-Disposition": "attachment; filename=mkrypt_soc_export.csv"},
+    if not gemini_client:
+        raise HTTPException(status_code=500, detail="GEMINI_API_KEY missing")
+    total_rows, sev_rows, sample_rows = await turso_batch([
+        ("SELECT COUNT(*) AS cnt FROM ir_lifecycle", None),
+        ("SELECT severity, COUNT(*) AS cnt FROM ir_lifecycle GROUP BY severity", None),
+        ("SELECT ticket_number, title, severity, current_stage, ai_verdict FROM ir_lifecycle ORDER BY created_utc DESC LIMIT 25", None),
+    ])
+    total = total_rows[0]["cnt"] if total_rows else 0
+    prompt = (
+        f"You are an IRNext SOC Analyst Assistant. Answer using ONLY these verified Turso counts & alerts:\n"
+        f"Total Tracked Incidents: {total}\nCounts by Severity: {sev_rows}\nRecent Incidents: {sample_rows}\n\n"
+        f"User Question: {body.question}"
     )
+    resp = await asyncio.to_thread(
+        gemini_client.models.generate_content,
+        model="gemini-2.5-flash-lite",
+        contents=prompt,
+        config=types.GenerateContentConfig(temperature=0.1, max_output_tokens=600),
+    )
+    return {"answer": resp.text or "No response generated.", "total_tracked": total, "by_severity": sev_rows}
+
+@app.get("/api/hunts")
+async def list_saved_hunts():
+    await ensure_db()
+    return await turso_exec("SELECT * FROM saved_hunts ORDER BY created_at DESC")
+
+@app.post("/api/hunts")
+async def create_saved_hunt(body: SavedHuntRequest):
+    await ensure_db()
+    hid = f"hunt-{str(uuid.uuid4())[:8]}"
+    await turso_exec(
+        "INSERT INTO saved_hunts (id, name, description, dialect, query_text, mitre_tags, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [hid, body.name.strip(), body.description.strip(), body.dialect, body.query_text.strip(), json.dumps(body.mitre_tags), body.created_by, datetime.now(timezone.utc).isoformat()],
+    )
+    return {"id": hid, "status": "saved"}
+
+@app.delete("/api/hunts/{hunt_id}")
+async def delete_saved_hunt(hunt_id: str):
+    await ensure_db()
+    await turso_exec("DELETE FROM saved_hunts WHERE id = ?", [hunt_id])
+    return {"deleted": hunt_id}
+
+@app.post("/api/hunt/generate-kql")
+async def generate_kql(body: GenerateKqlRequest):
+    if not gemini_client:
+        raise HTTPException(status_code=500, detail="GEMINI_API_KEY missing")
+    prompt = f"Write a clean Microsoft Sentinel KQL query for: {body.prompt}. Output ONLY the raw KQL query with no markdown backticks."
+    resp = await asyncio.to_thread(
+        gemini_client.models.generate_content,
+        model="gemini-2.5-flash-lite",
+        contents=prompt,
+        config=types.GenerateContentConfig(temperature=0.1, max_output_tokens=400),
+    )
+    clean_kql = (resp.text or "").replace("```kql", "").replace("```", "").strip()
+    return {"kql": clean_kql}
+
+@app.post("/api/hunt/translate-query")
+async def translate_siem_query(body: TranslateQueryRequest):
+    if not gemini_client:
+        raise HTTPException(status_code=500, detail="GEMINI_API_KEY missing")
+    prompt = (
+        f"Translate this {body.source_dialect} query to {body.target_dialect} (Splunk SPL or QRadar AQL or Sentinel KQL).\n"
+        f"Source:\n{body.query}\n\n"
+        f"Output ONLY the translated {body.target_dialect} query with no markdown fences."
+    )
+    resp = await asyncio.to_thread(
+        gemini_client.models.generate_content,
+        model="gemini-2.5-flash-lite",
+        contents=prompt,
+        config=types.GenerateContentConfig(temperature=0.1, max_output_tokens=500),
+    )
+    return {"target_dialect": body.target_dialect, "translated_query": (resp.text or "").replace("```", "").strip()}
 
 @app.post("/api/lab/kql-execute")
 async def execute_kql_query(payload: KqlQueryRequest):
     return {"rows": await run_kql(payload.query, payload.timespan)}
 
-# --- 8. Hybrid Analysis Sandbox ---
-def _ha_headers() -> dict:
-    if not HA_API_KEY:
-        raise HTTPException(status_code=500, detail="HYBRID_ANALYSIS_API_KEY is missing in Vercel environment variables")
-    return {
-        "api-key": HA_API_KEY,
-        "user-agent": "IRNext-SOC-Sandbox/1.0",
-        "accept": "application/json",
-    }
-
-async def _record_sandbox_work_note(ticket_number: str, note_text: str):
-    if not ticket_number:
-        return
+# --- 10. Phase 3: Entity 360 Map, IOC Lookup & CMDB Auto-Update ---
+@app.get("/api/entities/360")
+async def get_entity_360(value: str):
+    await ensure_db()
+    q = value.strip()
+    if not q:
+        return {"nodes": [], "edges": []}
     rows = await turso_exec(
         """
-        SELECT ir.incident_id
-        FROM ir_lifecycle ir
-        LEFT JOIN ticket_state ts ON ir.incident_id = ts.incident_id
-        WHERE ir.ticket_number = ?
-           OR (ts.incident_number IS NOT NULL AND printf('INC-%05d', ts.incident_number) = ?)
-        LIMIT 1
+        SELECT ie.kind, ie.value, ir.incident_id, ir.ticket_number, ir.title, ir.severity
+        FROM incident_entities ie
+        JOIN ir_lifecycle ir ON ie.incident_id = ir.incident_id
+        WHERE ie.value LIKE ?
+        LIMIT 30
         """,
-        [ticket_number, ticket_number],
+        [f"%{q}%"],
     )
-    if not rows:
-        return
-    inc_id = rows[0]["incident_id"]
+    nodes, edges, seen = [], [], set()
+    def add_node(nid, label, ntype):
+        if nid not in seen:
+            seen.add(nid)
+            nodes.append({"id": nid, "label": label, "type": ntype})
+
+    for r in rows:
+        ent_id = f"ent:{r['value']}"
+        tkt_id = f"tkt:{r['ticket_number'] or r['incident_id'][:8]}"
+        add_node(ent_id, r["value"], r["kind"])
+        add_node(tkt_id, r["ticket_number"] or r["incident_id"][:8], "Incident")
+        edges.append({"source": ent_id, "target": tkt_id, "label": r["severity"] or "Medium"})
+
+    sb_rows = await turso_exec("SELECT job_id, artifact_value, verdict FROM sandbox_jobs WHERE artifact_value LIKE ? LIMIT 10", [f"%{q}%"])
+    for s in sb_rows:
+        sid = f"sb:{s['job_id'] or s['artifact_value']}"
+        add_node(sid, f"{s['verdict'] or 'pending'}", "Sandbox")
+        edges.append({"source": f"ent:{q}", "target": sid, "label": "detonated"})
+
+    return {"nodes": nodes, "edges": edges, "matches": len(rows)}
+
+@app.get("/api/iocs")
+async def lookup_iocs(kind: str = "ALL", q: str = "", min_hits: int = 1):
+    await ensure_db()
+    clauses, params = [], []
+    if kind != "ALL":
+        clauses.append("ie.kind = ?")
+        params.append(kind)
+    if q.strip():
+        clauses.append("ie.value LIKE ?")
+        params.append(f"%{q.strip()}%")
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(max(1, min_hits))
+    rows = await turso_exec(
+        f"""
+        SELECT ie.kind, ie.value, COUNT(DISTINCT ie.incident_id) AS hit_count,
+               GROUP_CONCAT(DISTINCT ir.ticket_number) AS tickets
+        FROM incident_entities ie
+        LEFT JOIN ir_lifecycle ir ON ie.incident_id = ir.incident_id
+        {where_sql}
+        GROUP BY ie.kind, ie.value
+        HAVING hit_count >= ?
+        ORDER BY hit_count DESC LIMIT 60
+        """,
+        params,
+    )
+    return {"iocs": rows}
+
+@app.get("/api/cmdb")
+async def list_cmdb_assets():
+    await ensure_db()
+    return await turso_exec("SELECT * FROM cmdb_assets ORDER BY last_seen_utc DESC")
+
+@app.post("/api/cmdb/sync")
+async def sync_cmdb_from_sentinel():
+    await ensure_db()
     now_iso = datetime.now(timezone.utc).isoformat()
-    await turso_exec(
-        "INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, created_at) VALUES (?, ?, ?, ?, 0, ?)",
-        [str(uuid.uuid4()), inc_id, "HybridAnalysis-Sandbox", note_text, now_iso],
+    hb = await run_kql("Heartbeat | summarize LastSeen=max(TimeGenerated), IP=any(ComputerIP), OS=any(OSType) by Computer", "P7D")
+    stmts = []
+    for row in hb:
+        host = row.get("Computer")
+        if host:
+            stmts.append((
+                "INSERT INTO cmdb_assets (hostname, private_ip, os_name, last_seen_utc, source, updated_at) VALUES (?, ?, ?, ?, 'Sentinel-Heartbeat', ?) ON CONFLICT(hostname) DO UPDATE SET private_ip = excluded.private_ip, os_name = excluded.os_name, last_seen_utc = excluded.last_seen_utc, updated_at = excluded.updated_at",
+                [host, row.get("IP") or "", row.get("OS") or "", row.get("LastSeen") or now_iso, now_iso],
+            ))
+    if stmts:
+        await turso_batch(stmts)
+    return {"synced_count": len(stmts), "assets": await turso_exec("SELECT * FROM cmdb_assets ORDER BY last_seen_utc DESC")}
+
+@app.patch("/api/cmdb/{hostname}")
+async def update_cmdb_asset(hostname: str, body: CmdbUpdateRequest):
+    await ensure_db()
+    await turso_exec("UPDATE cmdb_assets SET owner = ?, criticality = ?, updated_at = ? WHERE hostname = ?", [body.owner.strip(), body.criticality, datetime.now(timezone.utc).isoformat(), hostname])
+    return {"hostname": hostname, "owner": body.owner, "criticality": body.criticality}
+
+# --- 11. Phase 4: Detections (APT Mapping Dictionary & Live Sentinel Rules) ---
+@app.get("/api/detections/apt-matches")
+async def get_apt_matches():
+    await ensure_db()
+    rows = await turso_exec("SELECT ticket_number, title, severity FROM ir_lifecycle ORDER BY created_utc DESC LIMIT 100")
+    matches = []
+    for sig in APT_SIGNATURES:
+        matched_tickets = []
+        for r in rows:
+            txt = (r.get("title") or "").lower()
+            if any(kw in txt for kw in sig["keywords"]):
+                matched_tickets.append(r.get("ticket_number") or "N/A")
+        matches.append({
+            **sig,
+            "hit_count": len(matched_tickets),
+            "sample_tickets": list(dict.fromkeys(matched_tickets))[:6],
+        })
+    return {"signatures": matches}
+
+@app.get("/api/detections/rules")
+async def get_sentinel_alert_rules():
+    try:
+        arm_token = await get_azure_token("[https://management.azure.com/.default](https://management.azure.com/.default)")
+        url = f"{SENTINEL_BASE}/alertRules?api-version={SENTINEL_API_VER}"
+        async with httpx.AsyncClient(timeout=15) as client:
+            resp = await client.get(url, headers={"Authorization": f"Bearer {arm_token}"})
+            if resp.status_code != 200:
+                return {"rules": [], "permission_warning": f"Sentinel API returned HTTP {resp.status_code}. Grant 'Microsoft Sentinel Reader' on the App Registration to list live rules."}
+            items = resp.json().get("value", [])
+            rules = []
+            for item in items:
+                p = item.get("properties", {})
+                rules.append({
+                    "id": item.get("name"),
+                    "name": p.get("displayName") or item.get("name"),
+                    "severity": p.get("severity") or "Medium",
+                    "enabled": bool(p.get("enabled", True)),
+                    "tactics": p.get("tactics") or [],
+                    "query": p.get("query") or "(Built-in / non-KQL rule)",
+                })
+            return {"rules": rules, "permission_warning": None}
+    except Exception as exc:
+        return {"rules": [], "permission_warning": str(exc)}
+
+# --- 12. Hybrid Analysis v2 Sandbox ---
+def _ha_headers() -> dict:
+    if not HA_API_KEY:
+        raise HTTPException(status_code=500, detail="HYBRID_ANALYSIS_API_KEY missing")
+    return {"api-key": HA_API_KEY, "user-agent": "IRNext-SOC-Sandbox/1.0", "accept": "application/json"}
+
+async def _resolve_incident_id(ticket_number: str, explicit_incident_id: Optional[str] = None) -> Optional[str]:
+    if explicit_incident_id:
+        return explicit_incident_id
+    if not ticket_number:
+        return None
+    rows = await turso_exec(
+        "SELECT incident_id FROM ir_lifecycle WHERE ticket_number = ? LIMIT 1",
+        [ticket_number],
     )
+    return rows[0]["incident_id"] if rows else None
 
 @app.get("/api/sandbox/ticket/{ticket_number}")
 async def list_ticket_sandbox_jobs(ticket_number: str):
     await ensure_db()
-    rows = await turso_exec(
-        """
-        SELECT id, ticket_number, artifact_type, artifact_value, environment_id,
-               job_id, sha256, state, verdict, threat_score, vx_family,
-               mitre_tags, report_url, created_at, updated_at
-        FROM sandbox_jobs
-        WHERE ticket_number = ?
-        ORDER BY id DESC
-        """,
-        [ticket_number],
-    )
+    rows = await turso_exec("SELECT * FROM sandbox_jobs WHERE ticket_number = ? ORDER BY id DESC", [ticket_number])
     return {"jobs": rows}
+
+# --- Localhost Frontend Serving ---
+@app.get("/", include_in_schema=False)
+async def serve_local_index():
+    return FileResponse("public/index.html")
 
 @app.post("/api/sandbox/submit")
 async def submit_artifact_sandbox(payload: SandboxSubmitRequest):
-    await ensure_db()
-    now_iso = datetime.now(timezone.utc).isoformat()
-    val = payload.artifact_value.strip()
+    try:
+        await ensure_db()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        val = payload.artifact_value.strip()
+        inc_id = await _resolve_incident_id(payload.ticket_number, payload.incident_id)
 
-    async with httpx.AsyncClient(timeout=15.0,follow_redirects=True) as client:
-        # 2. Normalize URL scheme
-        if not val.lower().startswith(("http://", "https://")):
-            val = f"https://{val}"
-
-        # 3. Primary URL Analysis via /quick-scan/url (application/x-www-form-urlencoded)
-        qs_resp = await client.post(
-            f"{HA_BASE_URL}/quick-scan/url",
-            headers=_ha_headers(),
-            data={
-                "scan_type": "all",
-                "url": val,
-                "comment": f"IRNext SOC Case {payload.ticket_number}",
-            },
-        )
-        if qs_resp.status_code not in (200, 201):
-            raise HTTPException(
-                status_code=qs_resp.status_code,
-                detail=f"HA QuickScan ({qs_resp.status_code}): {qs_resp.text[:350]}",
-            )
-
-        qs_data = qs_resp.json()
-        scan_id = str(qs_data.get("id") or "")
-        sha256 = qs_data.get("sha256") or ""
-        finished = bool(qs_data.get("finished", False))
-        scanners = qs_data.get("scanners") or []
-
-        malicious_hits = sum(
-            1 for s in scanners if (s.get("status") or "").lower() == "malicious"
-        )
-        suspicious_hits = sum(
-            1 for s in scanners if (s.get("status") or "").lower() == "suspicious"
-        )
-        score = min(100, malicious_hits * 35 + suspicious_hits * 15)
-        verdict = (
-            "malicious"
-            if malicious_hits > 0
-            else ("suspicious" if suspicious_hits > 0 else "no specific threat")
-        )
-        report_url = (
-            f"https://www.hybrid-analysis.com/sample/{sha256}" if sha256 else ""
-        )
-        job_state = "SUCCESS" if finished else "IN_PROGRESS"
-
-        await turso_exec(
-            """
-            INSERT INTO sandbox_jobs (
-                incident_id, ticket_number, artifact_type, artifact_value, environment_id,
-                job_id, sha256, state, verdict, threat_score, vx_family,
-                mitre_tags, report_url, created_at, updated_at
-            ) VALUES (?, ?, 'url', ?, ?, ?, ?, ?, ?, ?, 'QuickScan', '[]', ?, ?, ?)
-            """,
-            [
-                inc_id,
-                payload.ticket_number,
-                val,
-                payload.environment_id,
-                f"qs:{scan_id}" if scan_id else "",
-                sha256,
-                job_state,
-                verdict if finished else None,
-                score if finished else None,
-                report_url,
-                now_iso,
-                now_iso,
-            ],
-        )
-
-        if finished:
-            await _record_sandbox_telemetry(
-                payload.ticket_number,
-                f"[Hybrid Analysis URL QuickScan] {val} -> Verdict: {verdict.upper()} "
-                f"(Malicious: {malicious_hits}, Suspicious: {suspicious_hits}) | {report_url}",
-                incident_id=inc_id,
-                entity_kind="Url",
-                entity_value=val,
-            )
-
-        return {
-            "state": job_state,
-            "job_id": f"qs:{scan_id}" if scan_id else "",
-            "sha256": sha256,
-            "verdict": verdict if finished else None,
-            "threat_score": score if finished else None,
-            "vx_family": "QuickScan",
-            "report_url": report_url,
-        }
-
-        resp = await client.post(
-            f"{HA_BASE_URL}/submit/url",
-            headers=_ha_headers(),
-            data={"url": val, "environment_id": str(payload.environment_id)},
-        )
-        if resp.status_code not in (200, 201):
-            raise HTTPException(status_code=resp.status_code, detail=resp.text[:350])
-
-        data = resp.json()
-        job_id = data.get("job_id")
-        sha256 = data.get("sha256", "")
-        report_url = f"https://www.hybrid-analysis.com/sample/{sha256}/{job_id}" if sha256 and job_id else ""
-
-        await turso_exec(
-            """
-            INSERT INTO sandbox_jobs (
-                ticket_number, artifact_type, artifact_value, environment_id,
-                job_id, sha256, state, report_url, created_at, updated_at
-            ) VALUES (?, 'url', ?, ?, ?, ?, 'IN_QUEUE', ?, ?, ?)
-            """,
-            [payload.ticket_number, val, payload.environment_id, job_id, sha256, report_url, now_iso, now_iso],
-        )
-        return {"state": "IN_QUEUE", "job_id": job_id, "sha256": sha256, "report_url": report_url}
-
-@app.post("/api/sandbox/upload")
-async def upload_file_sandbox(
-    ticket_number: str = Form(...),
-    environment_id: int = Form(160),
-    file: UploadFile = File(...),
-):
-    await ensure_db()
-    now_iso = datetime.now(timezone.utc).isoformat()
-    raw = await file.read()
-    if len(raw) > 4 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="File exceeds Vercel 4MB upload limit")
-
-    sha256_hex = hashlib.sha256(raw).hexdigest()
-
-    async with httpx.AsyncClient(timeout=20.0,follow_redirects=True) as client:
-        check = await client.post(f"{HA_BASE_URL}/search/hash", headers=_ha_headers(), data={"hash": sha256_hex})
-        if check.status_code == 200 and check.json():
-            top = check.json()[0]
-            verdict = top.get("verdict") or "unknown"
-            score = top.get("threat_score")
-            family = top.get("vx_family") or ""
-            job_id = top.get("job_id", "")
-            mitre = json.dumps([m.get("attck_id") for m in top.get("mitre_attcks", []) if m.get("attck_id")])
-            report_url = f"https://www.hybrid-analysis.com/sample/{sha256_hex}"
-
-            await turso_exec(
-                """
-                INSERT INTO sandbox_jobs (
-                    ticket_number, artifact_type, artifact_value, environment_id,
-                    job_id, sha256, state, verdict, threat_score, vx_family,
-                    mitre_tags, report_url, created_at, updated_at
-                ) VALUES (?, 'file', ?, ?, ?, ?, 'SUCCESS', ?, ?, ?, ?, ?, ?, ?)
-                """,
-                [ticket_number, file.filename, environment_id, job_id, sha256_hex,
-                 verdict, score, family, mitre, report_url, now_iso, now_iso],
-            )
-            await _record_sandbox_work_note(
-                ticket_number,
-                f"[Sandbox Cached File Match] {file.filename} ({sha256_hex[:12]}...) -> Verdict: {verdict.upper()} | Score: {score}/100 | Family: {family or 'N/A'} | {report_url}",
-            )
-            return {
-                "state": "SUCCESS",
-                "cached_hash": True,
-                "job_id": job_id,
-                "verdict": verdict,
-                "threat_score": score,
-                "vx_family": family,
-                "report_url": report_url,
-            }
-
-        resp = await client.post(
-            f"{HA_BASE_URL}/submit/file",
-            headers=_ha_headers(),
-            data={"environment_id": str(environment_id)},
-            files={"file": (file.filename, raw, file.content_type or "application/octet-stream")},
-        )
-        if resp.status_code not in (200, 201):
-            raise HTTPException(status_code=resp.status_code, detail=resp.text[:350])
-
-        data = resp.json()
-        job_id = data.get("job_id")
-        report_url = f"https://www.hybrid-analysis.com/sample/{sha256_hex}/{job_id}"
-
-        await turso_exec(
-            """
-            INSERT INTO sandbox_jobs (
-                ticket_number, artifact_type, artifact_value, environment_id,
-                job_id, sha256, state, report_url, created_at, updated_at
-            ) VALUES (?, 'file', ?, ?, ?, ?, 'IN_QUEUE', ?, ?, ?)
-            """,
-            [ticket_number, file.filename, environment_id, job_id, sha256_hex, report_url, now_iso, now_iso],
-        )
-        return {"state": "IN_QUEUE", "cached_hash": False, "job_id": job_id, "report_url": report_url}
-
-@app.get("/api/sandbox/status/{job_id}")
-async def poll_sandbox_job(job_id: str, ticket_number: Optional[str] = None):
-    await ensure_db()
-    now_iso = datetime.now(timezone.utc).isoformat()
-
-    async with httpx.AsyncClient(timeout=15.0,follow_redirects=True) as client:
-        # Handle QuickScan URL jobs (prefixed with qs:)
-        if job_id.startswith("qs:"):
-            raw_id = job_id.split(":", 1)[1]
-            qs_resp = await client.get(
-                f"{HA_BASE_URL}/quick-scan/{raw_id}", headers=_ha_headers()
-            )
-            if qs_resp.status_code != 200:
-                raise HTTPException(
-                    status_code=qs_resp.status_code, detail=qs_resp.text[:300]
-                )
-
-            qs_data = qs_resp.json()
-            if not qs_data.get("finished", False):
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+            if payload.artifact_type == "hash":
+                resp = await client.post(f"{HA_BASE_URL}/search/hash", headers=_ha_headers(), data={"hash": val})
+                if resp.status_code != 200:
+                    raise HTTPException(status_code=502, detail=f"HA Hash ({resp.status_code}): {resp.text[:250]}")
+                results = resp.json()
+                if not isinstance(results, list) or not results:
+                    return {"state": "NOT_FOUND", "message": "Hash not found in Hybrid Analysis"}
+                top = results[0]
+                sha256, verdict, score = str(top.get("sha256") or val), str(top.get("verdict") or "unknown"), top.get("threat_score")
+                report_url = f"[https://hybrid-analysis.com/sample/](https://hybrid-analysis.com/sample/){sha256}"
                 await turso_exec(
-                    "UPDATE sandbox_jobs SET state = 'IN_PROGRESS', updated_at = ? WHERE job_id = ?",
-                    [now_iso, job_id],
+                    "INSERT INTO sandbox_jobs (incident_id, ticket_number, artifact_type, artifact_value, environment_id, job_id, sha256, state, verdict, threat_score, vx_family, mitre_tags, report_url, created_at, updated_at) VALUES (?, ?, 'hash', ?, ?, ?, ?, 'SUCCESS', ?, ?, ?, '[]', ?, ?, ?)",
+                    [inc_id, payload.ticket_number, val, payload.environment_id, str(top.get("job_id") or ""), sha256, verdict, score, str(top.get("vx_family") or ""), report_url, now_iso, now_iso],
                 )
-                return {"job_id": job_id, "state": "IN_PROGRESS"}
+                return {"state": "SUCCESS", "verdict": verdict, "threat_score": score, "report_url": report_url}
 
+            if not val.lower().startswith(("http://", "https://")):
+                val = f"https://{val}"
+
+            qs_resp = await client.post(
+                f"{HA_BASE_URL}/quick-scan/url",
+                headers=_ha_headers(),
+                data={"scan_type": "all", "url": val, "comment": f"IRNext Case {payload.ticket_number}"},
+            )
+            if qs_resp.status_code not in (200, 201):
+                raise HTTPException(status_code=502, detail=f"HA QuickScan ({qs_resp.status_code}): {qs_resp.text[:300]}")
+            qs_data = qs_resp.json()
+            scan_id, sha256, finished = str(qs_data.get("id") or ""), str(qs_data.get("sha256") or ""), bool(qs_data.get("finished", False))
             scanners = qs_data.get("scanners") or []
-            malicious_hits = sum(
-                1 for s in scanners if (s.get("status") or "").lower() == "malicious"
-            )
-            suspicious_hits = sum(
-                1 for s in scanners if (s.get("status") or "").lower() == "suspicious"
-            )
-            score = min(100, malicious_hits * 35 + suspicious_hits * 15)
-            verdict = (
-                "malicious"
-                if malicious_hits > 0
-                else ("suspicious" if suspicious_hits > 0 else "no specific threat")
-            )
-            sha256 = qs_data.get("sha256") or ""
-            report_url = (
-                f"https://www.hybrid-analysis.com/sample/{sha256}" if sha256 else ""
-            )
+            mal = sum(1 for s in scanners if isinstance(s, dict) and (s.get("status") or "").lower() == "malicious")
+            susp = sum(1 for s in scanners if isinstance(s, dict) and (s.get("status") or "").lower() == "suspicious")
+            score = min(100, mal * 35 + susp * 15)
+            verdict = "malicious" if mal > 0 else ("suspicious" if susp > 0 else "no specific threat")
+            report_url = f"[https://hybrid-analysis.com/sample/](https://hybrid-analysis.com/sample/){sha256}" if sha256 else ""
+            job_state = "SUCCESS" if finished else "IN_PROGRESS"
 
             await turso_exec(
-                """
-                UPDATE sandbox_jobs
-                SET state = 'SUCCESS', verdict = ?, threat_score = ?, vx_family = 'QuickScan',
-                    sha256 = COALESCE(NULLIF(?, ''), sha256),
-                    report_url = COALESCE(NULLIF(?, ''), report_url), updated_at = ?
-                WHERE job_id = ?
-                """,
-                [verdict, score, sha256, report_url, now_iso, job_id],
+                "INSERT INTO sandbox_jobs (incident_id, ticket_number, artifact_type, artifact_value, environment_id, job_id, sha256, state, verdict, threat_score, vx_family, mitre_tags, report_url, created_at, updated_at) VALUES (?, ?, 'url', ?, ?, ?, ?, ?, ?, ?, 'QuickScan', '[]', ?, ?, ?)",
+                [inc_id, payload.ticket_number, val, payload.environment_id, f"qs:{scan_id}" if scan_id else "", sha256, job_state, verdict if finished else None, score if finished else None, report_url, now_iso, now_iso],
             )
-
-            if ticket_number:
-                await _record_sandbox_telemetry(
-                    ticket_number,
-                    f"[Hybrid Analysis URL QuickScan ({raw_id})] Verdict: {verdict.upper()} | Score: {score}/100 | {report_url}",
-                )
-
-            return {
-                "job_id": job_id,
-                "state": "SUCCESS",
-                "verdict": verdict,
-                "threat_score": score,
-                "vx_family": "QuickScan",
-                "mitre_tags": [],
-                "report_url": report_url,
-            }
-
-        # Handle Full Sandbox File Detonation jobs
-        st_resp = await client.get(
-            f"{HA_BASE_URL}/report/{job_id}/state", headers=_ha_headers()
-        )
-        if st_resp.status_code != 200:
-            raise HTTPException(
-                status_code=st_resp.status_code, detail=st_resp.text[:300]
-            )
-
-        state = st_resp.json().get("state", "UNKNOWN")
-        if state != "SUCCESS":
-            await turso_exec(
-                "UPDATE sandbox_jobs SET state = ?, updated_at = ? WHERE job_id = ?",
-                [state, now_iso, job_id],
-            )
-            return {"job_id": job_id, "state": state}
-
-        sum_resp = await client.get(
-            f"{HA_BASE_URL}/report/{job_id}/summary", headers=_ha_headers()
-        )
-        summary = sum_resp.json() if sum_resp.status_code == 200 else {}
-
-    verdict = summary.get("verdict") or "unknown"
-    score = summary.get("threat_score")
-    family = summary.get("vx_family") or ""
-    sha256 = summary.get("sha256") or ""
-    mitre_list = [
-        m.get("attck_id")
-        for m in summary.get("mitre_attcks", [])
-        if m.get("attck_id")
-    ]
-    report_url = (
-        f"https://www.hybrid-analysis.com/sample/{sha256}/{job_id}" if sha256 else ""
-    )
-
-    await turso_exec(
-        """
-        UPDATE sandbox_jobs
-        SET state = 'SUCCESS', verdict = ?, threat_score = ?, vx_family = ?,
-            mitre_tags = ?, sha256 = COALESCE(NULLIF(?, ''), sha256),
-            report_url = COALESCE(NULLIF(?, ''), report_url), updated_at = ?
-        WHERE job_id = ?
-        """,
-        [
-            verdict,
-            score,
-            family,
-            json.dumps(mitre_list),
-            sha256,
-            report_url,
-            now_iso,
-            job_id,
-        ],
-    )
-
-    if ticket_number:
-        await _record_sandbox_telemetry(
-            ticket_number,
-            f"[Hybrid Analysis Sandbox ({job_id})] Verdict: {verdict.upper()} | Score: {score}/100 | Family: {family or 'N/A'} | {report_url}",
-        )
-
-    return {
-        "job_id": job_id,
-        "state": "SUCCESS",
-        "verdict": verdict,
-        "threat_score": score,
-        "vx_family": family,
-        "mitre_tags": mitre_list,
-        "report_url": report_url,
-    }
+            return {"state": job_state, "job_id": f"qs:{scan_id}" if scan_id else "", "verdict": verdict if finished else None, "threat_score": score if finished else None, "report_url": report_url}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Sandbox error: {type(exc).__name__}: {str(exc)}")
