@@ -570,17 +570,37 @@ async def get_incident_entities(incident_id: str):
         return {"entities": parsed}
 
 @app.post("/api/incidents/{incident_id}/assign")
-async def assign_incident_once(incident_id: str, body: AssignRequest):
+async def assign_incident_once(incident_id: str, body: AssignRequest, background_tasks: BackgroundTasks):
     await ensure_db()
     rows = await turso_exec("SELECT assigned_to FROM ticket_state WHERE incident_id = ?", [incident_id])
     if rows and rows[0]["assigned_to"] and rows[0]["assigned_to"] != "T1-Triage-Bin":
         raise HTTPException(status_code=400, detail=f"Already assigned to {rows[0]['assigned_to']} (Assign-Once locked)")
+
     now_iso = datetime.now(timezone.utc).isoformat()
+    comment_id = str(uuid.uuid4())
+    note_msg = f"[Assigned] Incident picked up by {body.assignee}"
+
     await turso_batch([
-        ("UPDATE ticket_state SET assigned_to = ?, snow_state = 'In Progress', updated_at = ? WHERE incident_id = ?", [body.assignee, now_iso, incident_id]),
-        ("INSERT INTO ir_lifecycle (incident_id, assignee, current_stage, assigned_utc) VALUES (?, ?, 'Assignment', ?) ON CONFLICT(incident_id) DO UPDATE SET assignee = excluded.assignee, assigned_utc = COALESCE(ir_lifecycle.assigned_utc, excluded.assigned_utc)", [incident_id, body.assignee, now_iso]),
+        (
+            "UPDATE ticket_state SET assigned_to = ?, snow_state = 'In Progress', updated_at = ? WHERE incident_id = ?",
+            [body.assignee, now_iso, incident_id],
+        ),
+        (
+            """INSERT INTO ir_lifecycle (incident_id, assignee, current_stage, assigned_utc)
+               VALUES (?, ?, 'Assignment', ?)
+               ON CONFLICT(incident_id) DO UPDATE SET
+               assignee = excluded.assignee,
+               assigned_utc = COALESCE(ir_lifecycle.assigned_utc, excluded.assigned_utc)""",
+            [incident_id, body.assignee, now_iso],
+        ),
+        (
+            "INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, sync_error, created_at) VALUES (?, ?, ?, ?, 0, NULL, ?)",
+            [comment_id, incident_id, body.assignee, note_msg, now_iso],
+        ),
     ])
-    return {"incident_id": incident_id, "assigned_to": body.assignee}
+
+    background_tasks.add_task(_bg_sync_sentinel_comment, incident_id, comment_id, body.assignee, note_msg)
+    return {"incident_id": incident_id, "assigned_to": body.assignee, "comment_id": comment_id}
 
 @app.post("/api/incidents/{incident_id}/notes")
 async def add_nonblocking_work_note(incident_id: str, body: WorkNoteRequest, background_tasks: BackgroundTasks):
@@ -952,7 +972,7 @@ async def get_apt_matches():
 @app.get("/api/detections/rules")
 async def get_sentinel_alert_rules():
     try:
-        arm_token = await get_azure_token("[https://management.azure.com/.default](https://management.azure.com/.default)")
+        arm_token = await get_azure_token("https://management.azure.com/.default")
         url = f"{SENTINEL_BASE}/alertRules?api-version={SENTINEL_API_VER}"
         async with httpx.AsyncClient(timeout=15) as client:
             resp = await client.get(url, headers={"Authorization": f"Bearer {arm_token}"})
@@ -1020,7 +1040,7 @@ async def submit_artifact_sandbox(payload: SandboxSubmitRequest):
                     return {"state": "NOT_FOUND", "message": "Hash not found in Hybrid Analysis"}
                 top = results[0]
                 sha256, verdict, score = str(top.get("sha256") or val), str(top.get("verdict") or "unknown"), top.get("threat_score")
-                report_url = f"[https://hybrid-analysis.com/sample/](https://hybrid-analysis.com/sample/){sha256}"
+                report_url = f"https://hybrid-analysis.com/sample/{sha256}"
                 await turso_exec(
                     "INSERT INTO sandbox_jobs (incident_id, ticket_number, artifact_type, artifact_value, environment_id, job_id, sha256, state, verdict, threat_score, vx_family, mitre_tags, report_url, created_at, updated_at) VALUES (?, ?, 'hash', ?, ?, ?, ?, 'SUCCESS', ?, ?, ?, '[]', ?, ?, ?)",
                     [inc_id, payload.ticket_number, val, payload.environment_id, str(top.get("job_id") or ""), sha256, verdict, score, str(top.get("vx_family") or ""), report_url, now_iso, now_iso],

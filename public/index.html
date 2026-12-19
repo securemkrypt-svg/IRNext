@@ -238,7 +238,7 @@
         <div class="flex flex-wrap gap-2">
           <input id="sb-ticket" type="text" placeholder="Ticket (e.g., INC-04406)" class="w-40 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono" />
           <select id="sb-type" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono"><option value="url">URL QuickScan</option><option value="hash">SHA-256 / MD5</option></select>
-          <input id="sb-input" type="text" placeholder="[https://example.com](https://example.com) or hash..." class="flex-1 min-w-[240px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono" />
+          <input id="sb-input" type="text" placeholder="https://example.com or hash..." class="flex-1 min-w-[240px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono" />
           <button type="button" onclick="submitSandbox()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white">Execute Scan</button>
         </div>
         <div id="sb-jobs" class="space-y-2 text-xs font-mono text-slate-400">Submit a URL or hash above to view results.</div>
@@ -251,6 +251,7 @@
 
   <script>
     let incidentsCache = [];
+    let analystsCache = [];
     let selectedIncId = null;
     let charts = {};
     let cyInstance = null;
@@ -282,7 +283,7 @@
           : "nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800";
       });
       if (v === "overview") loadOverview();
-      if (v === "work") loadIncidents();
+      if (v === "work") { loadAnalysts(); loadIncidents(); }
       if (v === "hunt-saved") loadSavedHunts();
       if (v === "hunt-ioc") loadIocs();
       if (v === "hunt-cmdb") loadCmdb();
@@ -384,6 +385,92 @@ function severityPill(sev) {
   if (s === "high" || s === "critical") return `<span class="px-2 py-0.5 rounded bg-rose-950/80 border border-rose-500/50 text-rose-300 text-[10px] font-semibold">${escapeHtml(sev)}</span>`;
   if (s === "medium") return `<span class="px-2 py-0.5 rounded bg-amber-950/80 border border-amber-500/50 text-amber-300 text-[10px] font-semibold">${escapeHtml(sev)}</span>`;
   return `<span class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-semibold">${escapeHtml(sev)}</span>`;
+}
+
+async function loadAnalysts() {
+  try {
+    analystsCache = await safeJsonFetch("/api/analysts");
+  } catch (e) {
+    console.warn("Failed to load analysts:", e.message);
+  }
+}
+
+async function promptAddAnalyst() {
+  const name = prompt("New Analyst Name (e.g., Rahul Sharma):");
+  if (!name || !name.trim()) return;
+  const email = prompt("Analyst Email (e.g., rahul@mkrypt.local):");
+  if (!email || !email.trim()) return;
+  const role = prompt("Role (default: L2 Incident Responder):", "L2 Incident Responder") || "L2 Incident Responder";
+
+  try {
+    await safeJsonFetch("/api/analysts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name.trim(), email: email.trim(), role: role.trim() }),
+    });
+    await loadAnalysts();
+    if (selectedIncId) selectIncident(selectedIncId);
+    showToast(`Analyst "${name.trim()}" added`);
+  } catch (e) {
+    showToast(e.message, true);
+  }
+}
+
+async function pickUpIncident(incId) {
+  const sel = document.getElementById("assign-select");
+  const assignee = sel ? sel.value : "Mohan Krishna";
+  if (!assignee || assignee === "T1-Triage-Bin") {
+    return showToast("Select a specific analyst (not T1-Triage-Bin) before picking up.", true);
+  }
+  try {
+    await safeJsonFetch(`/api/incidents/${incId}/assign`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ assignee }),
+    });
+    const inc = incidentsCache.find(i => i.incident_id === incId);
+    if (inc) {
+      inc.assigned_to = assignee;
+      inc.work_notes = inc.work_notes || [];
+      inc.work_notes.unshift({
+        author: assignee,
+        note: `[Assigned] Incident picked up by ${assignee}`,
+        synced_to_sentinel: 0,
+        sync_error: null,
+      });
+    }
+    selectIncident(incId);
+    showToast(`Assigned to ${assignee} (syncing to Sentinel...)`);
+    setTimeout(loadIncidents, 3500);
+  } catch (e) {
+    showToast(e.message, true);
+  }
+}
+
+async function submitWorkNote(incId) {
+  const input = document.getElementById("note-input");
+  const note = input ? input.value.trim() : "";
+  if (!note) return showToast("Enter a note first.", true);
+  const inc = incidentsCache.find(i => i.incident_id === incId);
+  const author = (inc && inc.assigned_to && inc.assigned_to !== "T1-Triage-Bin") ? inc.assigned_to : "SOC Analyst";
+
+  try {
+    const saved = await safeJsonFetch(`/api/incidents/${incId}/notes`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ author, note }),
+    });
+    input.value = "";
+    if (inc) {
+      inc.work_notes = inc.work_notes || [];
+      inc.work_notes.unshift(saved);
+    }
+    selectIncident(incId);
+    showToast("Note posted (syncing to Sentinel...)");
+    setTimeout(loadIncidents, 3500);
+  } catch (e) {
+    showToast(e.message, true);
+  }
 }
 
 async function loadIncidents() {
@@ -519,8 +606,20 @@ function selectIncident(incId) {
         <p class="text-[11px] font-mono text-slate-400">${escapeHtml(inc.description || "")} • Created: ${escapeHtml(createdStr)}</p>
       </div>
       <div class="flex flex-col items-end gap-2">
-        <div class="px-3 py-1.5 rounded-lg bg-[#070b14] border border-slate-700 text-xs font-mono text-slate-200">
-          ${escapeHtml(inc.assigned_to || "T1-Triage-Bin")}
+        <div class="flex items-center gap-1.5 flex-wrap justify-end">
+          <select id="assign-select" class="bg-[#070b14] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200 outline-none focus:border-cyan-500">
+            ${(analystsCache.length ? analystsCache : [{ name: inc.assigned_to || "T1-Triage-Bin" }]).map(a =>
+              `<option value="${escapeHtml(a.name)}" ${a.name === (inc.assigned_to || "T1-Triage-Bin") ? "selected" : ""}>${escapeHtml(a.name)}</option>`
+            ).join("")}
+          </select>
+          <button type="button" onclick="pickUpIncident('${inc.incident_id}')"
+            class="px-2.5 py-1.5 rounded-lg bg-emerald-600/30 hover:bg-emerald-600/50 border border-emerald-500/50 text-emerald-200 text-[11px] font-semibold">
+            Pick Up
+          </button>
+          <button type="button" onclick="promptAddAnalyst()"
+            class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-cyan-300 text-[11px] font-semibold" title="Register New Analyst">
+            + Analyst
+          </button>
         </div>
         <div class="flex items-center gap-2">
           <button type="button" onclick="runAiTriage('${inc.incident_id}')" class="px-3 py-1.5 rounded-lg bg-cyan-600/30 hover:bg-cyan-600/50 border border-cyan-500/50 text-cyan-200 text-xs font-semibold">✦ AI Triage</button>
@@ -813,7 +912,7 @@ async function promptStageTransition(incId, targetStage) {
     }
 
     // Boot
-    loadOverview();
+    loadAnalysts().then(() => loadOverview());
   </script>
 </body>
 </html>
