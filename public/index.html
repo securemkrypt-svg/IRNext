@@ -3,8 +3,26 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MKRYPT // IRNext SOC Platform</title>
+  <title>MKRYPT - IRNext SOC Platform</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Orbitron:wght@600;700;800&family=Share+Tech+Mono&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+
+<script>
+  tailwind.config = {
+    theme: {
+      extend: {
+        fontFamily: {
+          cyber: ['Orbitron', 'sans-serif'],       // Hero titles & MKRYPT logo
+          hud: ['Chakra Petch', 'sans-serif'],     // Section headers & buttons
+          term: ['Share Tech Mono', 'monospace'],  // Badges, subtitles, terminal cards
+          mono: ['JetBrains Mono', 'monospace'],   // KQL, IPs, JSON, logs
+        }
+      }
+    }
+  }
+</script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
@@ -21,7 +39,7 @@
           <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-75"></span>
           <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.85)]"></span>
         </span>
-        <span class="sidebar-label font-bold text-sm tracking-wider text-white whitespace-nowrap">MKRYPT // IRNext</span>
+        <span class="sidebar-label font-bold text-sm tracking-wider text-white whitespace-nowrap">MKRYPT - IRNext</span>
       </div>
       <button type="button" onclick="toggleSidebar()" class="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white" title="Collapse/Expand">
         <i data-lucide="panel-left-close" class="w-4 h-4"></i>
