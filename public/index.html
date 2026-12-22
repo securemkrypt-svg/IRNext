@@ -23,6 +23,44 @@
     }
   }
 </script>
+<style>
+  /* Subtle moving cyber grid + scanline */
+  .cyber-bg-grid {
+    background-image:
+      linear-gradient(rgba(34, 211, 238, 0.045) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(34, 211, 238, 0.045) 1px, transparent 1px);
+    background-size: 42px 42px;
+    animation: gridDrift 20s linear infinite;
+  }
+
+  @keyframes gridDrift {
+    0% { background-position: 0 0; }
+    100% { background-position: 42px 42px; }
+  }
+
+  .cyber-scanline {
+    background: linear-gradient(
+      to bottom,
+      transparent 0%,
+      rgba(34, 211, 238, 0.06) 50%,
+      transparent 100%
+    );
+    animation: scanMove 7s linear infinite;
+  }
+
+  @keyframes scanMove {
+    0% { transform: translateY(-100%); }
+    100% { transform: translateY(100vh); }
+  }
+
+  /* Soft ambient corner glows */
+  .cyber-glow-top {
+    background: radial-gradient(circle at 15% 15%, rgba(6, 182, 212, 0.12), transparent 45%);
+  }
+  .cyber-glow-bottom {
+    background: radial-gradient(circle at 85% 85%, rgba(16, 185, 129, 0.09), transparent 45%);
+  }
+</style>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
@@ -98,6 +136,15 @@
 
     </nav>
   </aside>
+
+  <!-- ANIMATED CYBER BACKGROUND -->
+<div class="fixed inset-0 -z-10 pointer-events-none overflow-hidden bg-[#04070d]">
+  <div class="absolute inset-0 cyber-bg-grid"></div>
+  <div class="absolute inset-0 cyber-glow-top"></div>
+  <div class="absolute inset-0 cyber-glow-bottom"></div>
+  <div class="absolute inset-x-0 h-40 cyber-scanline"></div>
+  <canvas id="cyber-particles" class="absolute inset-0 w-full h-full opacity-55"></canvas>
+</div>
 
   <!-- MAIN WORKSPACE -->
   <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
@@ -1199,6 +1246,61 @@ async function loadThreatMap() {
     tableEl.innerHTML = `<div class="p-4 text-xs text-rose-400">${escapeHtml(e.message)}</div>`;
   }
 }
+
+(function initCyberParticles() {
+  const canvas = document.getElementById("cyber-particles");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  let w, h, nodes = [];
+
+  function resize() {
+    w = canvas.width = window.innerWidth;
+    h = canvas.height = window.innerHeight;
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  const count = Math.min(48, Math.floor((w * h) / 28000));
+  for (let i = 0; i < count; i++) {
+    nodes.push({
+      x: Math.random() * w,
+      y: Math.random() * h,
+      vx: (Math.random() - 0.5) * 0.35,
+      vy: (Math.random() - 0.5) * 0.35,
+      r: Math.random() * 1.6 + 0.8,
+    });
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, w, h);
+    for (let i = 0; i < nodes.length; i++) {
+      const a = nodes[i];
+      a.x += a.vx; a.y += a.vy;
+      if (a.x < 0 || a.x > w) a.vx *= -1;
+      if (a.y < 0 || a.y > h) a.vy *= -1;
+
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, a.r, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(34, 211, 238, 0.55)";
+      ctx.fill();
+
+      for (let j = i + 1; j < nodes.length; j++) {
+        const b = nodes[j];
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        if (dist < 130) {
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.strokeStyle = `rgba(34, 211, 238, ${(1 - dist / 130) * 0.14})`;
+          ctx.lineWidth = 0.7;
+          ctx.stroke();
+        }
+      }
+    }
+    requestAnimationFrame(draw);
+  }
+  draw();
+})();
 
   </script>
 <!-- FEEDBACK FLOATING BUTTON & OVERLAY (BOTTOM RIGHT) -->
