@@ -784,16 +784,44 @@ async function loadPrevOccurrences(incId) {
       el.innerHTML = `<span class="text-slate-500">No prior matching cases found.</span>`;
       return;
     }
-    el.innerHTML = `
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-        ${rag.map(m => `
-          <div class="p-3 rounded-lg bg-[#0b1221] border border-slate-800 space-y-1">
-            <div class="flex items-center justify-between"><span class="font-mono font-bold text-cyan-300">${escapeHtml(m.ticket_number || m.incident_id)}</span><span class="px-2 py-0.5 rounded bg-indigo-950 border border-indigo-500/40 text-indigo-300 text-[10px] font-mono">${Math.round((m.similarity || 0) * 100)}% Match</span></div>
-            <div class="text-[11px] text-slate-300">Verdict: ${escapeHtml(m.ai_verdict || "Pending")}</div>
-            ${m.resolution ? `<div class="text-[11px] text-slate-400 italic">"${escapeHtml(m.resolution)}"</div>` : ""}
-          </div>`).join("")}
-      </div>`;
-  } catch (e) { el.innerHTML = `<span class="text-rose-400">${escapeHtml(e.message)}</span>`; }
+
+    const exactHtml = exact.length ? `
+      <div class="space-y-1.5">
+        <div class="text-[10px] font-mono uppercase text-cyan-400">Exact Entity Matches (${exact.length})</div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          ${exact.map(m => `
+            <div class="p-3 rounded-lg bg-[#0b1221] border border-slate-800 space-y-1">
+              <div class="flex items-center justify-between">
+                <span class="font-mono font-bold text-cyan-300">${escapeHtml(m.ticket_number || m.incident_id)}</span>
+                <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-mono">${escapeHtml(m.current_stage || "Tracked")}</span>
+              </div>
+              <div class="text-[11px] text-white truncate">${escapeHtml(m.title || "")}</div>
+              <div class="text-[10px] font-mono text-slate-400">${escapeHtml(m.kind)}: <span class="text-amber-300">${escapeHtml(m.value)}</span> • Verdict: ${escapeHtml(m.ai_verdict || "Pending")}</div>
+              ${m.last_justification ? `<div class="text-[11px] text-slate-400 italic">"${escapeHtml(m.last_justification)}"</div>` : ""}
+            </div>`).join("")}
+        </div>
+      </div>` : "";
+
+    const ragHtml = rag.length ? `
+      <div class="space-y-1.5 pt-2">
+        <div class="text-[10px] font-mono uppercase text-indigo-400">Semantically Similar Closed Cases (RAG: ${rag.length})</div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          ${rag.map(m => `
+            <div class="p-3 rounded-lg bg-[#0b1221] border border-indigo-500/30 space-y-1">
+              <div class="flex items-center justify-between">
+                <span class="font-mono font-bold text-indigo-300">${escapeHtml(m.ticket_number || m.incident_id)}</span>
+                <span class="px-2 py-0.5 rounded bg-indigo-950 border border-indigo-500/40 text-indigo-300 text-[10px] font-mono">${Math.round((m.similarity || 0) * 100)}% Match</span>
+              </div>
+              <div class="text-[11px] text-slate-300">Verdict: ${escapeHtml(m.ai_verdict || "Pending")}</div>
+              ${m.resolution ? `<div class="text-[11px] text-slate-400 italic">"${escapeHtml(m.resolution)}"</div>` : ""}
+            </div>`).join("")}
+        </div>
+      </div>` : "";
+
+    el.innerHTML = `<div class="space-y-2">${exactHtml}${ragHtml}</div>`;
+  } catch (e) {
+    el.innerHTML = `<span class="text-rose-400">${escapeHtml(e.message)}</span>`;
+  }
 }
 
 async function loadIncidentEntities(incId) {
