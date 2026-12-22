@@ -7,6 +7,8 @@ import json
 import math
 import csv
 import io
+import re
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Literal
 
@@ -19,6 +21,7 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 from google.genai.errors import APIError
+
 
 load_dotenv()
 
@@ -1016,6 +1019,51 @@ async def list_ticket_sandbox_jobs(ticket_number: str):
     await ensure_db()
     rows = await turso_exec("SELECT * FROM sandbox_jobs WHERE ticket_number = ? ORDER BY id DESC", [ticket_number])
     return {"jobs": rows}
+
+OSINT_FEEDS = [
+    ("The Hacker News", "https://feeds.feedburner.com/TheHackersNews"),
+    ("BleepingComputer", "https://www.bleepingcomputer.com/feed/"),
+    ("CISA Advisories", "https://www.cisa.gov/cybersecurity-advisories/all.xml"),
+]
+
+_IOC_CVE_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.IGNORECASE)
+_IOC_IP_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+
+def _extract_iocs(text: str) -> list[str]:
+    found = set()
+    for cve in _IOC_CVE_RE.findall(text):
+        found.add(cve.upper())
+    for ip in _IOC_IP_RE.findall(text):
+        if not ip.startswith(("127.", "10.", "192.168.")):
+            found.add(ip)
+    return sorted(found)[:6]
+
+@app.get("/api/intel/feed")
+async def get_osint_intel_feed():
+    items = []
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+        for source_name, feed_url in OSINT_FEEDS:
+            try:
+                resp = await client.get(feed_url, headers={"User-Agent": "IRNext-SOC/4.0"})
+                if resp.status_code != 200:
+                    continue
+                root = ET.fromstring(resp.content)
+                for entry in root.findall(".//item")[:6]:
+                    title = (entry.findtext("title") or "").strip()
+                    link = (entry.findtext("link") or "").strip()
+                    pub = (entry.findtext("pubDate") or "").strip()[:16]
+                    desc = re.sub(r"<[^>]+>", "", (entry.findtext("description") or "")).strip()
+                    items.append({
+                        "source": source_name,
+                        "title": title,
+                        "link": link,
+                        "published": pub,
+                        "summary": desc[:280],
+                        "iocs": _extract_iocs(f"{title} {desc}"),
+                    })
+            except Exception:
+                continue
+    return {"items": items[:18]}
 
 # --- Localhost Frontend Serving ---
 @app.get("/", include_in_schema=False)

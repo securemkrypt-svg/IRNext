@@ -7,6 +7,18 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
+  <div class="h-14 px-3 flex items-center justify-between border-b border-slate-800/80">
+  <div class="flex items-center gap-2.5 overflow-hidden">
+    <span class="relative flex h-2.5 w-2.5 shrink-0">
+      <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-75"></span>
+      <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.85)]"></span>
+    </span>
+    <span class="sidebar-label font-bold text-sm tracking-wider text-white whitespace-nowrap">mkrypt - IRNext</span>
+  </div>
+  <button type="button" onclick="toggleSidebar()" class="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white" title="Collapse/Expand">
+    <i data-lucide="panel-left-close" class="w-4 h-4"></i>
+  </button>
+</div>
 </head>
 <body class="bg-slate-950 text-slate-100 h-screen overflow-hidden flex font-sans">
 
@@ -20,45 +32,53 @@
       <button type="button" onclick="toggleSidebar()" class="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white" title="Collapse/Expand">☰</button>
     </div>
 
+    
     <nav class="flex-1 overflow-y-auto p-2.5 space-y-4">
-      <div class="space-y-1">
-        <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">01 · Overview</div>
-        <button type="button" onclick="switchView('overview')" id="nav-overview" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-cyan-300 bg-cyan-950/60 border border-cyan-500/40" title="SOC Dashboard">
-          <span>📊</span><span class="sidebar-label truncate">SOC Dashboard</span>
+    <div class="space-y-1">
+      <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">01 · Overview</div>
+        <button type="button" onclick="switchView('overview')" id="nav-overview" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-cyan-300 bg-cyan-950/60 border border-cyan-500/40">
+          <i data-lucide="layout-dashboard" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">SOC Dashboard</span>
         </button>
-      </div>
+    </div>
 
-      <div class="space-y-1">
-        <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">02 · Work</div>
-        <button type="button" onclick="switchView('work')" id="nav-work" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-800" title="Investigate Alerts">
-          <span>🚨</span><span class="sidebar-label truncate">Investigate Alerts</span>
-        </button>
-      </div>
+    <div class="space-y-1">
+      <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">02 · Work</div>
+      <button type="button" onclick="switchView('work')" id="nav-work" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-800">
+       <i data-lucide="shield-alert" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">Investigate Alerts</span>
+      </button>
+   </div>
 
-      <div class="space-y-1">
-        <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">03 · Hunt &amp; Investigate</div>
-        <button type="button" onclick="switchView('hunt-ask')" id="nav-hunt-ask" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><span>✦</span><span class="sidebar-label truncate">Ask AI (RAG)</span></button>
-        <button type="button" onclick="switchView('hunt-saved')" id="nav-hunt-saved" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><span>🔖</span><span class="sidebar-label truncate">Saved Hunts</span></button>
-        <button type="button" onclick="switchView('hunt-kql')" id="nav-hunt-kql" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><span>🔎</span><span class="sidebar-label truncate">Hunt (KQL)</span></button>
-        <button type="button" onclick="switchView('hunt-builder')" id="nav-hunt-builder" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><span>⇄</span><span class="sidebar-label truncate">Query Builder</span></button>
-        <button type="button" onclick="switchView('hunt-360')" id="nav-hunt-360" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><span>🕸️</span><span class="sidebar-label truncate">Entity 360 Map</span></button>
-        <button type="button" onclick="switchView('hunt-ioc')" id="nav-hunt-ioc" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><span>🎯</span><span class="sidebar-label truncate">IOC Lookup</span></button>
-        <button type="button" onclick="switchView('hunt-cmdb')" id="nav-hunt-cmdb" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><span>🖥️</span><span class="sidebar-label truncate">CMDB Auto-Update</span></button>
-      </div>
+    <div class="space-y-1">
+      <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">03 · Hunt &amp; Investigate</div>
+      <button type="button" onclick="switchView('hunt-ask')" id="nav-hunt-ask" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><i data-lucide="sparkles" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">Ask AI (RAG)</span></button>
+      <button type="button" onclick="switchView('hunt-saved')" id="nav-hunt-saved" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><i data-lucide="bookmark" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">Saved Hunts</span></button>
+      <button type="button" onclick="switchView('hunt-kql')" id="nav-hunt-kql" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><i data-lucide="terminal" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">Hunt (KQL)</span></button>
+      <button type="button" onclick="switchView('hunt-builder')" id="nav-hunt-builder" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><i data-lucide="arrow-left-right" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">Query Builder</span></button>
+      <button type="button" onclick="switchView('hunt-360')" id="nav-hunt-360" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><i data-lucide="network" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">Entity 360 Map</span></button>
+     <button type="button" onclick="switchView('hunt-ioc')" id="nav-hunt-ioc" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><i data-lucide="crosshair" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">IOC Lookup</span></button>
+      <button type="button" onclick="switchView('hunt-cmdb')" id="nav-hunt-cmdb" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><i data-lucide="server" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">CMDB Auto-Update</span></button>
+    </div>
 
-      <div class="space-y-1">
-        <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">04 · Detections</div>
-        <button type="button" onclick="switchView('det-apt')" id="nav-det-apt" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><span>🧬</span><span class="sidebar-label truncate">APT Signatures</span></button>
-        <button type="button" onclick="switchView('det-rules')" id="nav-det-rules" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><span>📜</span><span class="sidebar-label truncate">Alert Rules</span></button>
-      </div>
+  <div class="space-y-1">
+    <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">04 · Detections</div>
+    <button type="button" onclick="switchView('det-apt')" id="nav-det-apt" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><i data-lucide="radar" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">APT Signatures</span></button>
+    <button type="button" onclick="switchView('det-rules')" id="nav-det-rules" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800"><i data-lucide="file-code-2" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">Alert Rules</span></button>
+  </div>
 
-      <div class="space-y-1">
-        <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">05 · Sandbox</div>
-        <button type="button" onclick="switchView('sandbox')" id="nav-sandbox" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-emerald-300 hover:bg-emerald-950/50">
-          <span>☣</span><span class="sidebar-label truncate">URL Submission</span>
-        </button>
-      </div>
-    </nav>
+  <div class="space-y-1">
+    <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">05 · Sandbox</div>
+    <button type="button" onclick="switchView('sandbox')" id="nav-sandbox" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-800">
+      <i data-lucide="flask-conical" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">URL Submission</span>
+    </button>
+  </div>
+
+  <div class="space-y-1">
+    <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">06 · Threat Intel</div>
+    <button type="button" onclick="switchView('intel-news')" id="nav-intel-news" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-800">
+      <i data-lucide="newspaper" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">OSINT &amp; Attack News</span>
+    </button>
+  </div>
+</nav>
   </aside>
 
   <!-- MAIN WORKSPACE -->
@@ -244,6 +264,27 @@
         <div id="sb-jobs" class="space-y-2 text-xs font-mono text-slate-400">Submit a URL or hash above to view results.</div>
       </div>
     </main>
+
+<!-- 06 · THREAT INTEL: OSINT & ATTACK NEWS -->
+<main id="view-intel-news" class="hidden flex-1 overflow-y-auto p-6 max-w-6xl space-y-5">
+  <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-4">
+    <div>
+      <h2 class="text-lg font-bold text-white flex items-center gap-2">
+        <i data-lucide="newspaper" class="w-5 h-5 text-cyan-400"></i>
+        OSINT &amp; Attack News Feed
+      </h2>
+      <p class="text-xs font-mono text-slate-400">CISA, The Hacker News &amp; BleepingComputer • Auto-extracted IOCs • One-click KQL Detection Builder</p>
+    </div>
+    <button type="button" onclick="loadIntelFeed()" class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-cyan-300">
+      ↻ Refresh Feeds
+    </button>
+  </div>
+
+  <div id="intel-feed-list" class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div class="text-xs font-mono text-slate-500">Click Refresh Feeds to pull latest advisories and IOCs.</div>
+  </div>
+</main>
+
   </div>
 
   <!-- TOAST -->
@@ -913,6 +954,57 @@ async function promptStageTransition(incId, targetStage) {
 
     // Boot
     loadAnalysts().then(() => loadOverview());
+    
+    async function loadIntelFeed() {
+  const el = document.getElementById("intel-feed-list");
+  el.innerHTML = `<div class="text-xs font-mono text-slate-400">Pulling OSINT RSS feeds &amp; extracting IOCs...</div>`;
+  try {
+    const d = await safeJsonFetch("/api/intel/feed");
+    const items = d.items || [];
+    if (!items.length) {
+      el.innerHTML = `<div class="text-xs text-slate-500">No advisories returned.</div>`;
+      return;
+    }
+    el.innerHTML = items.map((item, i) => `
+      <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-4 flex flex-col justify-between gap-3">
+        <div class="space-y-2">
+          <div class="flex items-center justify-between text-[10px] font-mono">
+            <span class="px-2 py-0.5 rounded bg-cyan-950/60 border border-cyan-500/40 text-cyan-300">${escapeHtml(item.source)}</span>
+            <span class="text-slate-500">${escapeHtml(item.published || "")}</span>
+          </div>
+          <a href="${escapeHtml(item.link)}" target="_blank" rel="noopener noreferrer" class="block text-sm font-semibold text-white hover:text-cyan-300 leading-snug">
+            ${escapeHtml(item.title)}
+          </a>
+          <p class="text-xs text-slate-400 leading-relaxed line-clamp-3">${escapeHtml(item.summary || "")}</p>
+          ${(item.iocs && item.iocs.length) ? `
+            <div class="flex flex-wrap gap-1.5 pt-1">
+              ${item.iocs.map(ioc => `<span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 font-mono text-[10px] text-amber-300">${escapeHtml(ioc)}</span>`).join("")}
+            </div>` : ""}
+        </div>
+        <div class="flex items-center gap-2 pt-2 border-t border-slate-800/70">
+          <button type="button" onclick="createDetectionFromIntel('${escapeHtml(item.title.replace(/'/g, ""))}', '${escapeHtml((item.iocs || []).join(", "))}')"
+            class="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/40 border border-cyan-500/40 text-cyan-300 text-[11px] font-semibold">
+            + Create &amp; Run Detection KQL
+          </button>
+        </div>
+      </div>`).join("");
+  } catch (e) {
+    el.innerHTML = `<div class="text-xs text-rose-400">Error loading feeds: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+async function createDetectionFromIntel(title, iocs) {
+  switchView("hunt-kql");
+  const promptText = `Create a Microsoft Sentinel KQL detection rule for the attack advisory: "${title}".${iocs ? ` Incorporate these IOCs if relevant: ${iocs}.` : ""}`;
+  document.getElementById("kql-prompt").value = promptText;
+  document.getElementById("save-hunt-name").value = title.slice(0, 40);
+  await generateKql();
+  showToast("Detection KQL generated — review and click Run KQL or Save Hunt.");
+}
+
+
   </script>
+
+  
 </body>
 </html>
