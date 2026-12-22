@@ -8,6 +8,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+  <script src="https://unpkg.com/globe.gl@2.35.0/dist/globe.gl.min.js"></script>
 </head>
 <body class="bg-slate-950 text-slate-100 h-screen overflow-hidden flex font-sans">
 
@@ -248,29 +249,44 @@
     </main>
     
     <!-- 04 · DETECTIONS: THREAT MAP -->
-    <main id="view-det-map" class="hidden flex-1 overflow-y-auto p-6 flex flex-col gap-4">
+    <!-- 04 · DETECTIONS: THREAT MAP (SELF-HOSTED 3D CYBER HUD) -->
+    <main id="view-det-map" class="hidden flex-1 overflow-y-auto p-6 flex flex-col gap-4 bg-[#070b14]">
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
         <div>
           <h2 class="text-lg font-bold text-white flex items-center gap-2">
             <i data-lucide="globe" class="w-5 h-5 text-cyan-400"></i>
-            Global Threat Map
+            MKRYPT Live Threat Map
           </h2>
-          <p class="text-xs font-mono text-slate-400">Live 3D Cyber Attack Telemetry • Brandefense</p>
+          <p class="text-xs font-mono text-slate-400">Real-Time GeoIP Arcs from Sentinel Incident Entities → SOC Lab</p>
         </div>
-        <a href="https://threatmap.brandefense.io/w?mode=3d" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-cyan-300">
-          Open Fullscreen ↗
-        </a>
+        <div class="flex items-center gap-2">
+          <span id="tm-count" class="px-2.5 py-1 rounded-full bg-cyan-950/60 border border-cyan-500/40 text-cyan-300 text-[11px] font-mono">0 Active IPs</span>
+          <button type="button" onclick="loadThreatMap()" class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-cyan-300">
+            ↻ Refresh Telemetry
+          </button>
+        </div>
       </div>
 
-      <div class="flex-1 min-h-[674px] w-full bg-[#070b14] border border-slate-800/80 rounded-xl overflow-hidden flex items-center justify-center">
-        <iframe
-          src="https://threatmap.brandefense.io/w?mode=3d"
-          width="100%"
-          height="674"
-          frameborder="0"
-          class="w-full h-full min-h-[674px]"
-          allowfullscreen>
-        </iframe>
+      <!-- 3D Globe Container -->
+      <div class="relative w-full h-[540px] bg-[#04070d] border border-slate-800/80 rounded-2xl overflow-hidden">
+        <div id="threat-globe" class="w-full h-full"></div>
+        <div id="tm-hud-overlay" class="pointer-events-none absolute top-3 left-3 p-3 rounded-xl bg-slate-950/80 border border-slate-800/80 backdrop-blur-sm space-y-1 text-[10px] font-mono">
+          <div class="text-cyan-400 font-bold uppercase tracking-wider">HUD Telemetry</div>
+          <div class="text-slate-300">Target: <span class="text-emerald-300">SOC Lab (Hyderabad)</span></div>
+          <div class="flex items-center gap-2 pt-1">
+            <span class="inline-block w-2 h-2 rounded-full bg-rose-500"></span><span class="text-slate-400">Critical/High</span>
+            <span class="inline-block w-2 h-2 rounded-full bg-amber-400 ml-1"></span><span class="text-slate-400">Medium</span>
+            <span class="inline-block w-2 h-2 rounded-full bg-cyan-400 ml-1"></span><span class="text-slate-400">Low</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Active Attacker IP Table -->
+      <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl overflow-hidden">
+        <div class="px-4 py-2.5 border-b border-slate-800/80 text-[11px] font-mono uppercase tracking-wider text-slate-400">
+          Active Attacker Sources (Sentinel Entities)
+        </div>
+        <div id="tm-table" class="overflow-x-auto max-h-60"></div>
       </div>
     </main>
 
@@ -357,6 +373,7 @@
       if (v === "hunt-cmdb") loadCmdb();
       if (v === "det-apt") loadAptSignatures();
       if (v === "det-rules") loadAlertRules();
+      if (v === "det-map") loadThreatMap();
     }
 
     function toggleCustomDateInputs() {
@@ -1029,6 +1046,80 @@ async function createDetectionFromIntel(title, iocs) {
   showToast("Detection KQL generated — review and click Run KQL or Save Hunt.");
 }
 if (window.lucide) lucide.createIcons();
+
+let globeInstance = null;
+
+async function loadThreatMap() {
+  const container = document.getElementById("threat-globe");
+  const tableEl = document.getElementById("tm-table");
+  const countEl = document.getElementById("tm-count");
+  countEl.textContent = "Scanning IPs...";
+
+  try {
+    const data = await safeJsonFetch("/api/detections/threat-map");
+    const arcs = data.arcs || [];
+    const points = data.points || [];
+    countEl.textContent = `${data.total_ips || 0} Active IPs`;
+
+    if (!window.Globe) {
+      container.innerHTML = `<div class="h-full flex items-center justify-center text-xs text-rose-400 font-mono">Globe.gl script failed to load. Check network/CDN.</div>`;
+      return;
+    }
+
+    if (!globeInstance) {
+      globeInstance = Globe()(container)
+        .globeImageUrl("https://unpkg.com/three-globe/example/img/earth-night.jpg")
+        .bumpImageUrl("https://unpkg.com/three-globe/example/img/earth-topology.png")
+        .backgroundColor("#04070d")
+        .atmosphereColor("#22d3ee")
+        .atmosphereAltitude(0.18)
+        .arcColor("color")
+        .arcDashLength(0.45)
+        .arcDashGap(0.25)
+        .arcDashAnimateTime(1800)
+        .arcStroke(0.6)
+        .arcLabel(d => `<div style="background:#0b1221;border:1px solid #334155;padding:6px 10px;border-radius:8px;font-family:monospace;font-size:11px;color:#e2e8f0;">
+          <b style="color:${d.color}">${escapeHtml(d.ip)}</b> (${escapeHtml(d.severity)})<br/>
+          ${escapeHtml(d.city ? d.city + ", " : "")}${escapeHtml(d.country)}<br/>
+          Hits: ${d.hits} • ${escapeHtml(d.ticket)}
+        </div>`)
+        .pointColor("color")
+        .pointAltitude(0.02)
+        .pointRadius("size")
+        .pointLabel("label")
+        .ringsData([{ lat: data.target.lat, lng: data.target.lng }])
+        .ringColor(() => "#10b981")
+        .ringMaxRadius(5)
+        .ringPropagationSpeed(2)
+        .ringRepeatPeriod(1200);
+
+      globeInstance.controls().autoRotate = true;
+      globeInstance.controls().autoRotateSpeed = 0.5;
+      globeInstance.pointOfView({ lat: 20, lng: 65, altitude: 2.1 });
+    }
+
+    globeInstance.arcsData(arcs).pointsData(points);
+
+    tableEl.innerHTML = `<table class="w-full text-xs text-left">
+      <thead class="bg-[#070b14] text-slate-400 font-mono text-[10px] uppercase">
+        <tr><th class="p-2.5">Attacker IP</th><th class="p-2.5">Location</th><th class="p-2.5">ISP</th><th class="p-2.5">Severity</th><th class="p-2.5">Hits</th><th class="p-2.5">Ticket</th></tr>
+      </thead>
+      <tbody>${arcs.map(a => `
+        <tr class="border-t border-slate-800/70 hover:bg-slate-800/30">
+          <td class="p-2.5 font-mono text-cyan-300 font-bold">${escapeHtml(a.ip)}</td>
+          <td class="p-2.5 text-slate-300">${escapeHtml(a.city ? a.city + ", " : "")}${escapeHtml(a.country)}</td>
+          <td class="p-2.5 text-slate-400 truncate max-w-[180px]">${escapeHtml(a.isp || "-")}</td>
+          <td class="p-2.5"><span style="color:${a.color}" class="font-mono font-semibold">${escapeHtml(a.severity)}</span></td>
+          <td class="p-2.5 font-mono text-white">${a.hits}</td>
+          <td class="p-2.5 font-mono text-slate-400">${escapeHtml(a.ticket)}</td>
+        </tr>`).join("") || `<tr><td colspan="6" class="p-4 text-center text-slate-500">No public attacker IPs found in incident_entities yet. Open an incident in Investigate Alerts first to extract entities.</td></tr>`}
+      </tbody>
+    </table>`;
+  } catch (e) {
+    countEl.textContent = "Error";
+    tableEl.innerHTML = `<div class="p-4 text-xs text-rose-400">${escapeHtml(e.message)}</div>`;
+  }
+}
 
   </script>
 

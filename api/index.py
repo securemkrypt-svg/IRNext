@@ -1065,6 +1065,104 @@ async def get_osint_intel_feed():
                 continue
     return {"items": items[:18]}
 
+import ipaddress
+
+_geo_cache: dict[str, dict] = {}
+# Default target destination for attack arcs (Hyderabad / India SOC Lab)
+SOC_TARGET = {"lat": 17.3850, "lng": 78.4867, "label": "MKRYPT SOC Lab (Hyderabad)"}
+
+def _is_public_ip(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str.strip())
+        return not (ip.is_private or ip.is_loopback or ip.is_reserved or ip.is_multicast)
+    except ValueError:
+        return False
+
+@app.get("/api/detections/threat-map")
+async def get_threat_map_data():
+    await ensure_db()
+    rows = await turso_exec(
+        """
+        SELECT ie.value AS ip, COUNT(DISTINCT ie.incident_id) AS hit_count,
+               MAX(ir.severity) AS severity,
+               MAX(ir.ticket_number) AS sample_ticket,
+               MAX(ir.title) AS sample_title
+        FROM incident_entities ie
+        LEFT JOIN ir_lifecycle ir ON ie.incident_id = ir.incident_id
+        WHERE ie.kind = 'Ip'
+        GROUP BY ie.value
+        ORDER BY hit_count DESC
+        LIMIT 30
+        """
+    )
+
+    public_rows = [r for r in rows if _is_public_ip(r.get("ip") or "")]
+    to_lookup = [r["ip"] for r in public_rows if r["ip"] not in _geo_cache]
+
+    if to_lookup:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            try:
+                batch_payload = [{"query": ip, "fields": "query,status,country,city,lat,lon,isp,as"} for ip in to_lookup[:30]]
+                resp = await client.post("http://ip-api.com/batch", json=batch_payload)
+                if resp.status_code == 200:
+                    for item in resp.json():
+                        if item.get("status") == "success":
+                            _geo_cache[item["query"]] = {
+                                "lat": item.get("lat"),
+                                "lng": item.get("lon"),
+                                "country": item.get("country", "Unknown"),
+                                "city": item.get("city", ""),
+                                "isp": item.get("isp", ""),
+                            }
+            except Exception:
+                pass
+
+    arcs, points = [], []
+    sev_colors = {
+        "Critical": "#f43f5e",
+        "High": "#fb7185",
+        "Medium": "#f59e0b",
+        "Low": "#22d3ee",
+        "Informational": "#38bdf8",
+    }
+
+    for r in public_rows:
+        geo = _geo_cache.get(r["ip"])
+        if not geo or geo.get("lat") is None:
+            continue
+        sev = r.get("severity") or "Medium"
+        color = sev_colors.get(sev, "#22d3ee")
+        arcs.append({
+            "ip": r["ip"],
+            "country": geo["country"],
+            "city": geo["city"],
+            "isp": geo["isp"],
+            "hits": r["hit_count"],
+            "severity": sev,
+            "ticket": r.get("sample_ticket") or "N/A",
+            "title": r.get("sample_title") or "Security Alert",
+            "startLat": geo["lat"],
+            "startLng": geo["lng"],
+            "endLat": SOC_TARGET["lat"],
+            "endLng": SOC_TARGET["lng"],
+            "color": color,
+        })
+        points.append({
+            "lat": geo["lat"],
+            "lng": geo["lng"],
+            "size": min(0.8, 0.25 + (r["hit_count"] * 0.08)),
+            "color": color,
+            "label": f"{r['ip']} ({geo['city']}, {geo['country']}) • {r['hit_count']} hits",
+        })
+
+    return {
+        "target": SOC_TARGET,
+        "total_ips": len(arcs),
+        "arcs": arcs,
+        "points": points,
+    }
+
+
 # --- Localhost Frontend Serving ---
 @app.get("/", include_in_schema=False)
 async def serve_local_index():
