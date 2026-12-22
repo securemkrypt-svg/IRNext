@@ -746,7 +746,7 @@ async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
         f"Logs: {body.entity_logs[:8]}"
     )
     structured_obj, err = None, ""
-    for model_name in ("gemini-2.5-flash-lite", "gemini-2.5-flash"):
+    for model_name in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-helium"):
         try:
             ai_resp = await asyncio.wait_for(
                 asyncio.to_thread(
@@ -798,7 +798,7 @@ async def ask_ai_rag(body: AskRagRequest):
     )
     resp = await asyncio.to_thread(
         gemini_client.models.generate_content,
-        model="gemini-2.5-flash-lite",
+        model="gemini-3.5-flash-lite",
         contents=prompt,
         config=types.GenerateContentConfig(temperature=0.1, max_output_tokens=600),
     )
@@ -832,7 +832,7 @@ async def generate_kql(body: GenerateKqlRequest):
     prompt = f"Write a clean Microsoft Sentinel KQL query for: {body.prompt}. Output ONLY the raw KQL query with no markdown backticks."
     resp = await asyncio.to_thread(
         gemini_client.models.generate_content,
-        model="gemini-2.5-flash-lite",
+        model="gemini-3.5-flash-lite",
         contents=prompt,
         config=types.GenerateContentConfig(temperature=0.1, max_output_tokens=400),
     )
@@ -850,7 +850,7 @@ async def translate_siem_query(body: TranslateQueryRequest):
     )
     resp = await asyncio.to_thread(
         gemini_client.models.generate_content,
-        model="gemini-2.5-flash-lite",
+        model="gemini-3.5-flash-lite",
         contents=prompt,
         config=types.GenerateContentConfig(temperature=0.1, max_output_tokens=500),
     )
