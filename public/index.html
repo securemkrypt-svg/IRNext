@@ -1073,6 +1073,39 @@ async function createDetectionFromIntel(title, iocs) {
   await generateKql();
   showToast("Detection KQL generated — review and click Run KQL or Save Hunt.");
 }
+
+function toggleFeedbackPanel() {
+  document.getElementById("feedback-panel").classList.toggle("hidden");
+  if (window.lucide) lucide.createIcons();
+}
+
+function getFeedbackPayload() {
+  const type = document.getElementById("fb-type").value;
+  const name = document.getElementById("fb-name").value.trim() || "Anonymous";
+  const msg = document.getElementById("fb-message").value.trim();
+  if (!msg) {
+    showToast("Please enter your feedback message first.", true);
+    return null;
+  }
+  return { type, name, msg };
+}
+
+function sendFeedbackEmail() {
+  const fb = getFeedbackPayload();
+  if (!fb) return;
+  const subject = encodeURIComponent(`[IRNext Feedback] ${fb.type} from ${fb.name}`);
+  const body = encodeURIComponent(`Type: ${fb.type}\nFrom: ${fb.name}\n\nMessage:\n${fb.msg}`);
+  window.location.href = `mailto:mohankrishnareddy7@gmail.com?subject=${subject}&body=${body}`;
+  showToast("Opening your email client...");
+}
+
+function sendFeedbackWhatsApp() {
+  const fb = getFeedbackPayload();
+  if (!fb) return;
+  const text = encodeURIComponent(`*[IRNext Feedback]*\n*Type:* ${fb.type}\n*From:* ${fb.name}\n\n${fb.msg}`);
+  window.open(`https://wa.me/917989686037?text=${text}`, "_blank", "noopener,noreferrer");
+  showToast("Opening WhatsApp...");
+}
 if (window.lucide) lucide.createIcons();
 
 let globeInstance = null;
@@ -1150,7 +1183,56 @@ async function loadThreatMap() {
 }
 
   </script>
+<!-- FEEDBACK FLOATING BUTTON & OVERLAY (BOTTOM RIGHT) -->
+<div id="feedback-widget" class="fixed bottom-5 right-5 z-40 flex flex-col items-end gap-2.5">
+  <!-- Popover Panel -->
+  <div id="feedback-panel" class="hidden w-80 rounded-2xl bg-[#0b1221] border border-slate-700/80 shadow-2xl overflow-hidden">
+    <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+      <div class="flex items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
+        <span class="text-xs font-bold tracking-wide text-white">Send Feedback</span>
+      </div>
+      <button type="button" onclick="toggleFeedbackPanel()" class="text-slate-400 hover:text-white text-xs">✕</button>
+    </div>
 
+    <div class="p-4 space-y-3 text-xs">
+      <div class="space-y-1">
+        <label class="text-[10px] font-mono uppercase text-slate-400">Type</label>
+        <select id="fb-type" class="w-full bg-[#070b14] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 outline-none focus:border-cyan-500">
+          <option value="Bug Report">Bug Report</option>
+          <option value="Feature Request">Feature Request</option>
+          <option value="UI / UX Suggestion">UI / UX Suggestion</option>
+          <option value="General Feedback">General Feedback</option>
+        </select>
+      </div>
+
+      <div class="space-y-1">
+        <label class="text-[10px] font-mono uppercase text-slate-400">Your Name (optional)</label>
+        <input id="fb-name" type="text" placeholder="e.g., Analyst name" class="w-full bg-[#070b14] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-cyan-500" />
+      </div>
+
+      <div class="space-y-1">
+        <label class="text-[10px] font-mono uppercase text-slate-400">Message</label>
+        <textarea id="fb-message" rows="3" placeholder="Share feedback, bugs, or ideas..." class="w-full bg-[#070b14] border border-slate-700 rounded-lg p-2.5 text-xs text-white outline-none focus:border-cyan-500 resize-none"></textarea>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2 pt-1">
+        <button type="button" onclick="sendFeedbackEmail()" class="flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/40 border border-cyan-500/40 text-cyan-300 font-semibold transition">
+          <i data-lucide="mail" class="w-3.5 h-3.5"></i> Email
+        </button>
+        <button type="button" onclick="sendFeedbackWhatsApp()" class="flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-300 font-semibold transition">
+          <i data-lucide="message-circle" class="w-3.5 h-3.5"></i> WhatsApp
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Toggle Button -->
+  <button type="button" onclick="toggleFeedbackPanel()" class="flex items-center gap-2 px-3.5 py-2 rounded-full bg-[#0b1221] hover:bg-slate-800 border border-cyan-500/40 text-cyan-300 text-xs font-semibold shadow-[0_0_16px_rgba(34,211,238,0.18)] transition">
+    <i data-lucide="message-square-plus" class="w-4 h-4"></i>
+    <span>Feedback</span>
+  </button>
+</div>
   
 </body>
 </html>
