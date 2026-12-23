@@ -90,6 +90,9 @@
         <button type="button" onclick="switchView('overview')" id="nav-overview" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-cyan-300 bg-cyan-950/60 border border-cyan-500/40">
           <i data-lucide="layout-dashboard" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">SOC Dashboard</span>
         </button>
+        <button type="button" onclick="switchView('explorer')" id="nav-explorer" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800">
+        <i data-lucide="table-2" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">Data Explorer</span>
+        </button>
       </div>
 
       <div class="space-y-1">
@@ -182,6 +185,141 @@
         <div class="bg-slate-900 border border-slate-800 rounded-xl p-4"><h3 class="text-xs font-mono uppercase text-slate-400 mb-3">Closed Status</h3><canvas id="chart-closed" height="200"></canvas></div>
       </div>
     </main>
+    <!-- 01 · OVERVIEW: CUSTOM DATA EXPLORER & DASHBOARD -->
+<main id="view-explorer" class="hidden flex-1 overflow-y-auto p-5 flex flex-col gap-4 bg-[#070b14]">
+  <!-- Header & Export Bar -->
+  <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
+    <div>
+      <h2 class="text-lg font-bold text-white flex items-center gap-2">
+        <i data-lucide="table-2" class="w-5 h-5 text-cyan-400"></i>
+        Custom Data Explorer &amp; Dashboard
+      </h2>
+      <p class="text-xs font-mono text-slate-400">ServiceNow-Style Reporting • Live Charts • All Turso Tables • Filter &amp; Download</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <button type="button" onclick="exportExplorer('csv')" class="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-300 text-xs font-semibold">↓ Export CSV</button>
+      <button type="button" onclick="exportExplorer('tsv')" class="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/40 border border-cyan-500/40 text-cyan-300 text-xs font-semibold">↓ Export TSV</button>
+      <button type="button" onclick="exportExplorer('json')" class="px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/40 border border-indigo-500/40 text-indigo-300 text-xs font-semibold">↓ Export JSON</button>
+    </div>
+  </div>
+
+  <!-- Table Switcher Dropdown + Pills -->
+  <div class="flex flex-wrap items-center gap-3">
+    <div class="flex items-center gap-2 bg-[#0b1221] border border-slate-800 rounded-lg px-2.5 py-1.5">
+      <span class="text-[10px] font-mono uppercase text-slate-400">Table:</span>
+      <select id="ex-table-select" onchange="selectExplorerTable(this.value)" class="bg-transparent text-xs font-mono text-cyan-300 outline-none cursor-pointer">
+        <option value="incidents_joined">Incidents (Full Joined)</option>
+      </select>
+    </div>
+    <div id="ex-table-pills" class="flex flex-wrap gap-1.5"></div>
+  </div>
+
+  <!-- ServiceNow-Style Filter Bar -->
+  <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-3.5 grid grid-cols-2 md:grid-cols-4 lg:grid-cols-9 gap-2.5 items-end">
+    <div class="col-span-2">
+      <label class="block text-[10px] font-mono uppercase text-slate-400 mb-1">Search All Columns</label>
+      <input id="ex-q" type="text" placeholder="Ticket, IP, title, note, hash..." onkeydown="if(event.key==='Enter') runExplorerQuery()"
+        class="w-full bg-[#070b14] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white outline-none focus:border-cyan-500" />
+    </div>
+    <div>
+      <label class="block text-[10px] font-mono uppercase text-slate-400 mb-1">Severity</label>
+      <select id="ex-severity" onchange="runExplorerQuery()" class="w-full bg-[#070b14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 outline-none focus:border-cyan-500">
+        <option value="ALL">All</option><option>Critical</option><option>High</option><option>Medium</option><option>Low</option><option>Informational</option>
+      </select>
+    </div>
+    <div>
+      <label class="block text-[10px] font-mono uppercase text-slate-400 mb-1">IR Stage</label>
+      <select id="ex-stage" onchange="runExplorerQuery()" class="w-full bg-[#070b14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 outline-none focus:border-cyan-500">
+        <option value="ALL">All</option><option>Assignment</option><option>Acknowledgement</option><option>Containment</option><option>Eradication</option><option>Resolution</option>
+      </select>
+    </div>
+    <div>
+      <label class="block text-[10px] font-mono uppercase text-slate-400 mb-1">Assignee</label>
+      <select id="ex-assignee" onchange="runExplorerQuery()" class="w-full bg-[#070b14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 outline-none focus:border-cyan-500">
+        <option value="ALL">All</option>
+      </select>
+    </div>
+    <div>
+      <label class="block text-[10px] font-mono uppercase text-slate-400 mb-1">AI Verdict</label>
+      <select id="ex-verdict" onchange="runExplorerQuery()" class="w-full bg-[#070b14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 outline-none focus:border-cyan-500">
+        <option value="ALL">All</option><option>True Positive</option><option>Benign Positive</option><option>False Positive</option><option>Needs Investigation</option>
+      </select>
+    </div>
+    <div>
+      <label class="block text-[10px] font-mono uppercase text-slate-400 mb-1">From Date</label>
+      <input id="ex-from" type="date" onchange="runExplorerQuery()" class="w-full bg-[#070b14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 outline-none focus:border-cyan-500" />
+    </div>
+    <div>
+      <label class="block text-[10px] font-mono uppercase text-slate-400 mb-1">To Date</label>
+      <input id="ex-to" type="date" onchange="runExplorerQuery()" class="w-full bg-[#070b14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 outline-none focus:border-cyan-500" />
+    </div>
+    <div class="flex gap-1.5">
+      <button type="button" onclick="runExplorerQuery()" class="flex-1 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold text-white">Apply Filter</button>
+      <button type="button" onclick="resetExplorerFilters()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-300" title="Reset Filters">↺</button>
+    </div>
+  </div>
+
+  <!-- Live KPI Strip & 3 Charts -->
+  <div id="ex-dashboard-strip" class="space-y-3">
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-3">
+        <div class="text-[10px] font-mono uppercase text-slate-400">Filtered Rows</div>
+        <div id="ex-kpi-total" class="text-xl font-bold text-cyan-300 mt-0.5">0</div>
+      </div>
+      <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-3">
+        <div class="text-[10px] font-mono uppercase text-slate-400">High / Critical</div>
+        <div id="ex-kpi-high" class="text-xl font-bold text-rose-400 mt-0.5">0</div>
+      </div>
+      <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-3">
+        <div class="text-[10px] font-mono uppercase text-slate-400">Resolved</div>
+        <div id="ex-kpi-resolved" class="text-xl font-bold text-emerald-400 mt-0.5">0</div>
+      </div>
+      <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-3">
+        <div class="text-[10px] font-mono uppercase text-slate-400">True Positives</div>
+        <div id="ex-kpi-tp" class="text-xl font-bold text-amber-300 mt-0.5">0</div>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+      <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-3">
+        <div class="text-[10px] font-mono uppercase text-slate-400 mb-2">By Severity</div>
+        <div class="h-36"><canvas id="ex-chart-sev"></canvas></div>
+      </div>
+      <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-3">
+        <div class="text-[10px] font-mono uppercase text-slate-400 mb-2">By IR Stage</div>
+        <div class="h-36"><canvas id="ex-chart-stage"></canvas></div>
+      </div>
+      <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-3">
+        <div class="text-[10px] font-mono uppercase text-slate-400 mb-2">By AI Verdict</div>
+        <div class="h-36"><canvas id="ex-chart-verdict"></canvas></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Summary Strip -->
+  <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
+    <div>Showing <span id="ex-row-count" class="text-cyan-300 font-bold">0</span> rows from <span id="ex-active-table" class="text-white">incidents_joined</span></div>
+    <div class="flex items-center gap-2">
+      <span>Sort:</span>
+      <select id="ex-sort" onchange="runExplorerQuery()" class="bg-[#0b1221] border border-slate-700 rounded px-2 py-0.5 text-[11px] text-slate-200">
+        <option value="DESC">Newest First</option>
+        <option value="ASC">Oldest First</option>
+      </select>
+      <span>Limit:</span>
+      <select id="ex-limit" onchange="runExplorerQuery()" class="bg-[#0b1221] border border-slate-700 rounded px-2 py-0.5 text-[11px] text-slate-200">
+        <option value="100">100</option><option value="500" selected>500</option><option value="1000">1000</option><option value="2000">2000</option>
+      </select>
+    </div>
+  </div>
+
+  <!-- Full-Length Scrollable Data Grid -->
+  <div class="flex-1 min-h-[420px] bg-[#0b1221] border border-slate-800/80 rounded-xl overflow-auto">
+    <table class="w-full text-left text-xs border-collapse">
+      <thead id="ex-thead" class="sticky top-0 bg-[#070b14] text-slate-400 font-mono text-[10px] uppercase border-b border-slate-800 z-10"></thead>
+      <tbody id="ex-tbody" class="divide-y divide-slate-800/60 text-slate-200 font-mono text-[11px]"></tbody>
+    </table>
+  </div>
+</main>
 
     <!-- 02 · WORK (INVESTIGATE ALERTS — v3 EXACT LAYOUT, NO URL SANDBOX) -->
 <main id="view-work" class="hidden flex-1 overflow-hidden flex p-4 gap-4 bg-[#070b14]">
@@ -439,6 +577,7 @@
       if (v === "det-apt") loadAptSignatures();
       if (v === "det-rules") loadAlertRules();
       if (v === "det-map") loadThreatMap();
+      if (v === "explorer") loadExplorerTables();
     }
 
     function toggleCustomDateInputs() {
@@ -1170,6 +1309,156 @@ function sendFeedbackWhatsApp() {
   const text = encodeURIComponent(`*[IRNext Feedback]*\n*Type:* ${fb.type}\n*From:* ${fb.name}\n\n${fb.msg}`);
   window.open(`https://wa.me/917989686037?text=${text}`, "_blank", "noopener,noreferrer");
   showToast("Opening WhatsApp...");
+}
+
+let explorerTable = "incidents_joined";
+let exCharts = {};
+
+function getExplorerParams() {
+  return new URLSearchParams({
+    table: explorerTable,
+    q: document.getElementById("ex-q")?.value.trim() || "",
+    severity: document.getElementById("ex-severity")?.value || "ALL",
+    stage: document.getElementById("ex-stage")?.value || "ALL",
+    assignee: document.getElementById("ex-assignee")?.value || "ALL",
+    verdict: document.getElementById("ex-verdict")?.value || "ALL",
+    from_date: document.getElementById("ex-from")?.value || "",
+    to_date: document.getElementById("ex-to")?.value || "",
+    sort_dir: document.getElementById("ex-sort")?.value || "DESC",
+    limit: document.getElementById("ex-limit")?.value || "500",
+  });
+}
+
+async function loadExplorerTables() {
+  try {
+    if (!analystsCache.length) await loadAnalysts();
+    const assigneeSel = document.getElementById("ex-assignee");
+    if (assigneeSel) {
+      const cur = assigneeSel.value || "ALL";
+      assigneeSel.innerHTML = `<option value="ALL">All</option>` +
+        analystsCache.map(a => `<option value="${escapeHtml(a.name)}" ${a.name === cur ? "selected" : ""}>${escapeHtml(a.name)}</option>`).join("");
+    }
+
+    const d = await safeJsonFetch("/api/explorer/tables");
+    const tables = d.tables || [];
+
+    const sel = document.getElementById("ex-table-select");
+    if (sel) {
+      sel.innerHTML = tables.map(t =>
+        `<option value="${t.id}" ${t.id === explorerTable ? "selected" : ""}>${escapeHtml(t.label)} (${t.row_count})</option>`
+      ).join("");
+    }
+
+    document.getElementById("ex-table-pills").innerHTML = tables.map(t => {
+      const active = t.id === explorerTable;
+      return `<button type="button" onclick="selectExplorerTable('${t.id}')"
+        class="px-2.5 py-1 rounded-lg border text-[11px] font-mono transition ${active ? "bg-cyan-950/70 border-cyan-400/70 text-cyan-200" : "bg-[#0b1221] border-slate-800 text-slate-400 hover:border-slate-600"}">
+        ${escapeHtml(t.label)} <span class="ml-1 px-1.5 py-0.5 rounded bg-slate-900 text-slate-300">${t.row_count}</span>
+      </button>`;
+    }).join("");
+
+    await runExplorerQuery();
+  } catch (e) { showToast(e.message, true); }
+}
+
+function selectExplorerTable(tid) {
+  explorerTable = tid;
+  document.getElementById("ex-active-table").textContent = tid;
+  loadExplorerTables();
+}
+
+function resetExplorerFilters() {
+  document.getElementById("ex-q").value = "";
+  document.getElementById("ex-severity").value = "ALL";
+  document.getElementById("ex-stage").value = "ALL";
+  document.getElementById("ex-assignee").value = "ALL";
+  document.getElementById("ex-verdict").value = "ALL";
+  document.getElementById("ex-from").value = "";
+  document.getElementById("ex-to").value = "";
+  runExplorerQuery();
+}
+
+function renderExplorerDashboard(rows) {
+  document.getElementById("ex-kpi-total").textContent = rows.length;
+  document.getElementById("ex-kpi-high").textContent = rows.filter(r => ["High", "Critical"].includes(r.severity)).length;
+  document.getElementById("ex-kpi-resolved").textContent = rows.filter(r => r.current_stage === "Resolution").length;
+  document.getElementById("ex-kpi-tp").textContent = rows.filter(r => r.ai_verdict === "True Positive").length;
+
+  const countBy = (key, fallback = "Unset") => {
+    const map = {};
+    rows.forEach(r => {
+      if (r[key] === undefined) return;
+      const k = r[key] || fallback;
+      map[k] = (map[k] || 0) + 1;
+    });
+    return map;
+  };
+
+  const draw = (id, type, mapObj, colors) => {
+    const el = document.getElementById(id);
+    if (!el || typeof Chart === "undefined") return;
+    if (exCharts[id]) exCharts[id].destroy();
+    const labels = Object.keys(mapObj);
+    const vals = Object.values(mapObj);
+    exCharts[id] = new Chart(el, {
+      type,
+      data: {
+        labels: labels.length ? labels : ["No Data"],
+        datasets: [{ data: vals.length ? vals : [0], backgroundColor: colors, borderWidth: 0, borderRadius: type === "bar" ? 4 : 0 }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: type === "doughnut", position: "right", labels: { color: "#cbd5e1", font: { size: 10 }, boxWidth: 10 } } },
+        scales: type === "doughnut" ? {} : {
+          x: { ticks: { color: "#94a3b8", font: { size: 10 } }, grid: { display: false } },
+          y: { ticks: { color: "#94a3b8", font: { size: 10 }, precision: 0 }, grid: { color: "#1e293b" } }
+        },
+      },
+    });
+  };
+
+  draw("ex-chart-sev", "bar", countBy("severity"), ["#ef4444", "#f59e0b", "#38bdf8", "#64748b"]);
+  draw("ex-chart-stage", "bar", countBy("current_stage"), ["#22d3ee", "#818cf8", "#f59e0b", "#a855f7", "#10b981"]);
+  draw("ex-chart-verdict", "doughnut", countBy("ai_verdict"), ["#f43f5e", "#f59e0b", "#10b981", "#38bdf8", "#475569"]);
+}
+
+async function runExplorerQuery() {
+  const thead = document.getElementById("ex-thead");
+  const tbody = document.getElementById("ex-tbody");
+  const countEl = document.getElementById("ex-row-count");
+  tbody.innerHTML = `<tr><td class="p-4 text-slate-400">Loading Turso rows...</td></tr>`;
+  try {
+    const d = await safeJsonFetch(`/api/explorer/query?${getExplorerParams().toString()}`);
+    const rows = d.rows || [];
+    countEl.textContent = d.total || 0;
+    renderExplorerDashboard(rows);
+
+    const cols = d.columns || [];
+    if (!cols.length || !rows.length) {
+      thead.innerHTML = "";
+      tbody.innerHTML = `<tr><td class="p-6 text-center text-slate-500">No rows match your filter.</td></tr>`;
+      return;
+    }
+    thead.innerHTML = `<tr>${cols.map(c => `<th class="px-3 py-2.5 whitespace-nowrap">${escapeHtml(c)}</th>`).join("")}</tr>`;
+    tbody.innerHTML = rows.map(r => `
+      <tr class="hover:bg-slate-800/40">
+        ${cols.map(c => {
+          const val = r[c] === null || r[c] === undefined ? "" : String(r[c]);
+          return `<td class="px-3 py-2 max-w-[260px] truncate" title="${escapeHtml(val)}">${escapeHtml(val)}</td>`;
+        }).join("")}
+      </tr>`).join("");
+  } catch (e) {
+    tbody.innerHTML = `<tr><td class="p-4 text-rose-400">${escapeHtml(e.message)}</td></tr>`;
+  }
+}
+
+function exportExplorer(fmt) {
+  const p = getExplorerParams();
+  p.set("format", fmt);
+  p.set("limit", "2000");
+  window.location.href = `/api/explorer/export?${p.toString()}`;
+  showToast(`Downloading ${explorerTable}.${fmt}...`);
 }
 if (window.lucide) lucide.createIcons();
 

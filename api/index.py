@@ -1161,7 +1161,191 @@ async def get_threat_map_data():
         "arcs": arcs,
         "points": points,
     }
+ALLOWED_EXPLORER_TABLES = {
+    "incidents_joined": {
+        "label": "Incidents (Full Joined)",
+        "sql": """
+            SELECT
+                ir.incident_id,
+                COALESCE(ir.ticket_number, CASE WHEN ts.incident_number IS NOT NULL THEN printf('INC-%05d', ts.incident_number) END) AS ticket_number,
+                ir.title,
+                ir.severity,
+                ir.assignee,
+                ir.current_stage,
+                ts.snow_state,
+                ir.ai_verdict,
+                ir.sla_minutes,
+                ir.created_utc,
+                ir.assigned_utc,
+                ir.acknowledged_utc,
+                ir.contained_utc,
+                ir.eradicated_utc,
+                ir.resolved_utc,
+                ir.last_justification,
+                (SELECT GROUP_CONCAT(kind || ': ' || value, ' | ')
+                 FROM incident_entities ie WHERE ie.incident_id = ir.incident_id) AS entities,
+                (SELECT COUNT(*) FROM work_notes wn WHERE wn.incident_id = ir.incident_id) AS note_count,
+                (SELECT COUNT(*) FROM sandbox_jobs sj WHERE sj.ticket_number = ir.ticket_number) AS sandbox_count
+            FROM ir_lifecycle ir
+            LEFT JOIN ticket_state ts ON ir.incident_id = ts.incident_id
+        """,
+        "date_col": "ir.created_utc",
+        "search_cols": ["ir.ticket_number", "ir.title", "ir.assignee", "ir.ai_verdict", "ir.last_justification", "ir.incident_id"],
+        "has_severity": True, "has_stage": True, "has_assignee": True, "has_verdict": True,
+    },
+    "work_notes": {
+        "label": "Work Notes",
+        "sql": "SELECT id, incident_id, author, note, synced_to_sentinel, sync_error, created_at FROM work_notes",
+        "date_col": "created_at",
+        "search_cols": ["incident_id", "author", "note", "sync_error"],
+        "has_severity": False, "has_stage": False, "has_assignee": False, "has_verdict": False,
+    },
+    "incident_entities": {
+        "label": "Incident Entities",
+        "sql": """
+            SELECT ie.id, ie.incident_id, ir.ticket_number, ie.kind, ie.value, ir.severity, ir.created_utc
+            FROM incident_entities ie
+            LEFT JOIN ir_lifecycle ir ON ie.incident_id = ir.incident_id
+        """,
+        "date_col": "ir.created_utc",
+        "search_cols": ["ie.kind", "ie.value", "ir.ticket_number", "ie.incident_id"],
+        "has_severity": True, "has_stage": False, "has_assignee": False, "has_verdict": False,
+    },
+    "sandbox_jobs": {
+        "label": "Sandbox Jobs",
+        "sql": """
+            SELECT id, incident_id, ticket_number, artifact_type, artifact_value, environment_id,
+                   job_id, sha256, state, verdict, threat_score, vx_family, mitre_tags, report_url, created_at, updated_at
+            FROM sandbox_jobs
+        """,
+        "date_col": "created_at",
+        "search_cols": ["ticket_number", "artifact_value", "sha256", "verdict", "vx_family", "state"],
+        "has_severity": False, "has_stage": False, "has_assignee": False, "has_verdict": False,
+    },
+    "cmdb_assets": {
+        "label": "CMDB Assets",
+        "sql": "SELECT hostname, private_ip, os_name, owner, criticality, last_seen_utc, source, updated_at FROM cmdb_assets",
+        "date_col": "last_seen_utc",
+        "search_cols": ["hostname", "private_ip", "os_name", "owner", "criticality"],
+        "has_severity": False, "has_stage": False, "has_assignee": False, "has_verdict": False,
+    },
+    "saved_hunts": {
+        "label": "Saved Hunts",
+        "sql": "SELECT id, name, description, dialect, query_text, mitre_tags, created_by, created_at FROM saved_hunts",
+        "date_col": "created_at",
+        "search_cols": ["name", "description", "dialect", "query_text", "created_by"],
+        "has_severity": False, "has_stage": False, "has_assignee": False, "has_verdict": False,
+    },
+    "analysts": {
+        "label": "Analysts",
+        "sql": "SELECT id, name, role, email FROM analysts",
+        "date_col": None,
+        "search_cols": ["id", "name", "role", "email"],
+        "has_severity": False, "has_stage": False, "has_assignee": False, "has_verdict": False,
+    },
+}
 
+def _build_explorer_query(
+    table: str, q: str = "", severity: str = "ALL", stage: str = "ALL",
+    assignee: str = "ALL", verdict: str = "ALL", from_date: str = "",
+    to_date: str = "", sort_dir: str = "DESC", limit: int = 500,
+):
+    cfg = ALLOWED_EXPLORER_TABLES.get(table)
+    if not cfg:
+        raise HTTPException(status_code=400, detail=f"Unsupported table: {table}")
+
+    clauses, params = [], []
+    if q.strip():
+        like = f"%{q.strip()}%"
+        or_parts = [f"COALESCE({col}, '') LIKE ?" for col in cfg["search_cols"]]
+        clauses.append(f"({' OR '.join(or_parts)})")
+        params.extend([like] * len(cfg["search_cols"]))
+    if cfg["has_severity"] and severity and severity != "ALL":
+        clauses.append("ir.severity = ?"); params.append(severity)
+    if cfg["has_stage"] and stage and stage != "ALL":
+        clauses.append("ir.current_stage = ?"); params.append(stage)
+    if cfg["has_assignee"] and assignee and assignee != "ALL":
+        clauses.append("ir.assignee = ?"); params.append(assignee)
+    if cfg["has_verdict"] and verdict and verdict != "ALL":
+        clauses.append("ir.ai_verdict = ?"); params.append(verdict)
+
+    date_col = cfg["date_col"]
+    if date_col:
+        if from_date:
+            clauses.append(f"{date_col} >= ?")
+            params.append(from_date if "T" in from_date else f"{from_date}T00:00:00Z")
+        if to_date:
+            clauses.append(f"{date_col} <= ?")
+            params.append(to_date if "T" in to_date else f"{to_date}T23:59:59Z")
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    order_dir = "ASC" if sort_dir.upper() == "ASC" else "DESC"
+    order_sql = f"ORDER BY {date_col} {order_dir}" if date_col else ""
+    safe_limit = max(1, min(int(limit or 500), 2000))
+    return f"{cfg['sql']} {where_sql} {order_sql} LIMIT {safe_limit}", params
+
+@app.get("/api/explorer/tables")
+async def list_explorer_tables():
+    await ensure_db()
+    counts = await turso_batch([
+        ("SELECT COUNT(*) AS cnt FROM ir_lifecycle", None),
+        ("SELECT COUNT(*) AS cnt FROM work_notes", None),
+        ("SELECT COUNT(*) AS cnt FROM incident_entities", None),
+        ("SELECT COUNT(*) AS cnt FROM sandbox_jobs", None),
+        ("SELECT COUNT(*) AS cnt FROM cmdb_assets", None),
+        ("SELECT COUNT(*) AS cnt FROM saved_hunts", None),
+        ("SELECT COUNT(*) AS cnt FROM analysts", None),
+    ])
+    keys = ["incidents_joined", "work_notes", "incident_entities", "sandbox_jobs", "cmdb_assets", "saved_hunts", "analysts"]
+    return {
+        "tables": [
+            {"id": k, "label": ALLOWED_EXPLORER_TABLES[k]["label"], "row_count": counts[i][0]["cnt"] if counts[i] else 0}
+            for i, k in enumerate(keys)
+        ]
+    }
+
+@app.get("/api/explorer/query")
+async def query_explorer_data(
+    table: str = "incidents_joined", q: str = "", severity: str = "ALL",
+    stage: str = "ALL", assignee: str = "ALL", verdict: str = "ALL",
+    from_date: str = "", to_date: str = "", sort_dir: str = "DESC", limit: int = 500,
+):
+    await ensure_db()
+    sql, params = _build_explorer_query(table, q, severity, stage, assignee, verdict, from_date, to_date, sort_dir, limit)
+    rows = await turso_exec(sql, params)
+    return {"table": table, "total": len(rows), "columns": list(rows[0].keys()) if rows else [], "rows": rows}
+
+@app.get("/api/explorer/export")
+async def export_explorer_data(
+    table: str = "incidents_joined", format: str = "csv", q: str = "",
+    severity: str = "ALL", stage: str = "ALL", assignee: str = "ALL",
+    verdict: str = "ALL", from_date: str = "", to_date: str = "",
+    sort_dir: str = "DESC", limit: int = 2000,
+):
+    await ensure_db()
+    sql, params = _build_explorer_query(table, q, severity, stage, assignee, verdict, from_date, to_date, sort_dir, limit)
+    rows = await turso_exec(sql, params)
+    fmt = format.lower()
+    fname = f"mkrypt_{table}_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}"
+    if fmt == "json":
+        return StreamingResponse(
+            iter([json.dumps({"table": table, "count": len(rows), "rows": rows}, indent=2)]),
+            media_type="application/json",
+            headers={"Content-Disposition": f"attachment; filename={fname}.json"},
+        )
+    delimiter = "\t" if fmt == "tsv" else ","
+    ext = "tsv" if fmt == "tsv" else "csv"
+    buf = io.StringIO()
+    if rows:
+        writer = csv.DictWriter(buf, fieldnames=list(rows[0].keys()), delimiter=delimiter)
+        writer.writeheader()
+        writer.writerows(rows)
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/tab-separated-values" if ext == "tsv" else "text/csv",
+        headers={"Content-Disposition": f"attachment; filename={fname}.{ext}"},
+    )
 
 # --- Localhost Frontend Serving ---
 @app.get("/", include_in_schema=False)
