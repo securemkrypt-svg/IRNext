@@ -215,7 +215,7 @@
   </div>
 
   <!-- ServiceNow-Style Filter Bar -->
-  <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-3.5 grid grid-cols-2 md:grid-cols-4 lg:grid-cols-9 gap-2.5 items-end">
+  <div id="ex-filter-bar" class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-3.5 grid grid-cols-2 md:grid-cols-4 lg:grid-cols-9 gap-2.5 items-end">
     <div class="col-span-2">
       <label class="block text-[10px] font-mono uppercase text-slate-400 mb-1">Search All Columns</label>
       <input id="ex-q" type="text" placeholder="Ticket, IP, title, note, hash..." onkeydown="if(event.key==='Enter') runExplorerQuery()"
@@ -1356,7 +1356,12 @@ async function loadExplorerTables() {
         ${escapeHtml(t.label)} <span class="ml-1 px-1.5 py-0.5 rounded bg-slate-900 text-slate-300">${t.row_count}</span>
       </button>`;
     }).join("");
-
+    function toggleExplorerIncidentPanels() {
+        const isIncidents = explorerTable === "incidents_joined";
+        document.getElementById("ex-filter-bar")?.classList.toggle("hidden", !isIncidents);
+        document.getElementById("ex-dashboard-strip")?.classList.toggle("hidden", !isIncidents);
+      } 
+     toggleExplorerIncidentPanels(); 
     await runExplorerQuery();
   } catch (e) { showToast(e.message, true); }
 }
@@ -1364,6 +1369,7 @@ async function loadExplorerTables() {
 function selectExplorerTable(tid) {
   explorerTable = tid;
   document.getElementById("ex-active-table").textContent = tid;
+  toggleExplorerIncidentPanels();
   loadExplorerTables();
 }
 
@@ -1435,6 +1441,9 @@ async function runExplorerQuery() {
     renderExplorerDashboard(rows);
 
     const cols = d.columns || [];
+    if (explorerTable === "incidents_joined") {
+      renderExplorerDashboard(rows);
+    }
     if (!cols.length || !rows.length) {
       thead.innerHTML = "";
       tbody.innerHTML = `<tr><td class="p-6 text-center text-slate-500">No rows match your filter.</td></tr>`;
