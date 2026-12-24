@@ -1664,6 +1664,154 @@ async def export_explorer_data(
         headers={"Content-Disposition": f"attachment; filename={fname}.{ext}"},
     )
 
+@app.get("/api/intel/tuning-advisor")
+async def get_tuning_and_action_advisor():
+    await ensure_db()
+    inc_rows, entity_rows, sb_rows = await turso_batch([
+        ("SELECT incident_id, ticket_number, title, severity, current_stage, ai_verdict FROM ir_lifecycle", None),
+        ("SELECT kind, value, COUNT(DISTINCT incident_id) AS hits FROM incident_entities GROUP BY kind, value HAVING hits >= 2 ORDER BY hits DESC LIMIT 10", None),
+        ("SELECT artifact_value, verdict, threat_score FROM sandbox_jobs WHERE verdict IN ('malicious', 'suspicious') ORDER BY updated_at DESC LIMIT 10", None),
+    ])
+
+    # 1. Per-Rule Accuracy & Noise Analysis
+    rule_stats = {}
+    open_high = []
+    for r in inc_rows:
+        title = r.get("title") or "Untitled Alert"
+        st = rule_stats.setdefault(title, {"title": title, "total": 0, "tp": 0, "fp": 0, "bp": 0, "open": 0})
+        st["total"] += 1
+        v = (r.get("ai_verdict") or "").lower()
+        if "true" in v:
+            st["tp"] += 1
+        elif "false" in v:
+            st["fp"] += 1
+        elif "benign" in v:
+            st["bp"] += 1
+        if (r.get("current_stage") or "Assignment") != "Resolution":
+            st["open"] += 1
+            if (r.get("severity") or "") in ("High", "Critical"):
+                open_high.append(r.get("ticket_number") or r["incident_id"][:8])
+
+    tuning_suggestions = []
+    total_tp = total_fp = 0
+    for s in rule_stats.values():
+        total_tp += s["tp"]
+        total_fp += s["fp"]
+        closed_eval = s["tp"] + s["fp"] + s["bp"]
+        fp_rate = round((s["fp"] / closed_eval) * 100, 1) if closed_eval else 0.0
+        s["precision_pct"] = round((s["tp"] / (s["tp"] + s["fp"])) * 100, 1) if (s["tp"] + s["fp"]) else None
+        s["fp_rate_pct"] = fp_rate
+
+        if s["fp"] >= 2 or (closed_eval >= 2 and fp_rate >= 50):
+            tuning_suggestions.append({
+                "rule": s["title"],
+                "severity": "Tune Rule",
+                "reason": f"{s['fp']}/{closed_eval} closed alerts were False Positives ({fp_rate}% FP rate).",
+                "action": "Add allowlist exclusion (known scanner/admin account/IP) or raise aggregation threshold in Sentinel KQL.",
+            })
+        elif s["total"] >= 3 and s["tp"] == 0 and s["open"] >= 2:
+            tuning_suggestions.append({
+                "rule": s["title"],
+                "severity": "Review Threshold",
+                "reason": f"{s['total']} occurrences with {s['open']} still open and 0 confirmed True Positives.",
+                "action": "Review alert grouping and KQL lookback window to reduce analyst fatigue.",
+            })
+
+    # 2. Recommended Actions Required
+    actions_required = []
+    if open_high:
+        actions_required.append({
+            "priority": "High",
+            "category": "Backlog Containment",
+            "detail": f"{len(open_high)} open High/Critical incident(s): {', '.join(open_high[:5])}.",
+            "action": "Prioritize immediate triage, run AI Triage, and advance to Containment.",
+        })
+    for e in entity_rows[:5]:
+        actions_required.append({
+            "priority": "Medium",
+            "category": "Repeat Offender",
+            "detail": f"{e['kind']} '{e['value']}' appeared in {e['hits']} separate incidents.",
+            "action": f"Investigate in Entity 360 Map; consider blocking/isolating {e['value']} if unauthorized.",
+        })
+    for s in sb_rows[:5]:
+        actions_required.append({
+            "priority": "High" if s.get("verdict") == "malicious" else "Medium",
+            "category": "Malicious Sandbox Artifact",
+            "detail": f"{s['artifact_value']} flagged as {s['verdict'].upper()} (score {s.get('threat_score')}/100).",
+            "action": "Block indicator in Defender/Firewall and run a retroactive KQL hunt across 30d logs.",
+        })
+
+    overall_precision = round((total_tp / (total_tp + total_fp)) * 100, 1) if (total_tp + total_fp) else None
+
+    return {
+        "overall_precision_pct": overall_precision,
+        "total_incidents": len(inc_rows),
+        "total_tp": total_tp,
+        "total_fp": total_fp,
+        "rule_scorecard": sorted(rule_stats.values(), key=lambda x: x["total"], reverse=True)[:10],
+        "actions_required": actions_required,
+        "tuning_suggestions": tuning_suggestions,
+    }
+
+@app.get("/api/intel/verdict-correlation")
+async def get_ai_human_correlation():
+    await ensure_db()
+    # 1. Pull live Sentinel incidents to read their native closed classification
+    arm_token = await get_azure_token("https://management.azure.com/.default")
+    url = f"{SENTINEL_BASE}/incidents?api-version={SENTINEL_API_VER}&$orderby=properties/createdTimeUtc desc&$top=100"
+    async with httpx.AsyncClient(timeout=20) as client:
+        resp = await client.get(url, headers={"Authorization": f"Bearer {arm_token}"})
+        items = resp.json().get("value", []) if resp.status_code == 200 else []
+
+    # 2. Pull AI verdicts already saved in Turso
+    ir_rows = await turso_exec(
+        "SELECT incident_id, ticket_number, title, ai_verdict FROM ir_lifecycle WHERE ai_verdict IS NOT NULL"
+    )
+    ai_map = {r["incident_id"]: r for r in ir_rows}
+
+    class_map = {
+        "TruePositive": "True Positive",
+        "BenignPositive": "Benign Positive",
+        "FalsePositive": "False Positive",
+    }
+    labels = ["True Positive", "Benign Positive", "False Positive"]
+    matrix = {ai: {hu: 0 for hu in labels} for ai in labels}
+    agreed = 0
+    compared = 0
+    mismatches = []
+
+    for item in items:
+        inc_id = item["name"]
+        props = item.get("properties", {})
+        hu = class_map.get(props.get("classification"))
+        ai_row = ai_map.get(inc_id)
+        if not hu or not ai_row:
+            continue
+
+        ai = ai_row["ai_verdict"]
+        compared += 1
+        if ai in matrix and hu in matrix[ai]:
+            matrix[ai][hu] += 1
+        if ai == hu:
+            agreed += 1
+        else:
+            mismatches.append({
+                "ticket_number": ai_row.get("ticket_number") or f"INC-{props.get('incidentNumber', 0):05d}",
+                "title": props.get("title") or ai_row.get("title") or "Untitled",
+                "ai_verdict": ai,
+                "human_verdict": hu,
+            })
+
+    return {
+        "total_compared": compared,
+        "agreed_count": agreed,
+        "disagreed_count": compared - agreed,
+        "agreement_pct": round((agreed / compared) * 100, 1) if compared else None,
+        "labels": labels,
+        "matrix": matrix,
+        "mismatches": mismatches[:10],
+    }
+
 # --- Localhost Frontend Serving ---
 @app.get("/", include_in_schema=False)
 async def serve_local_index():
