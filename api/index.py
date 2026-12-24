@@ -240,21 +240,53 @@ async def get_azure_token(scope: str) -> str:
         _token_cache[scope] = {"token": payload["access_token"], "expires_at": now + int(payload.get("expires_in", 3599))}
         return payload["access_token"]
 
+class KqlQueryRequest(BaseModel):
+    query: str
+    timespan: Optional[str] = None  # None = let Azure use the KQL's own ago(...) range
+
+async def run_kql_full(query: str, timespan: Optional[str] = None) -> dict:
+    token = await get_azure_token("https://api.loganalytics.io/.default")
+    url = f"https://api.loganalytics.io/v1/workspaces/{WS_ID}/query"
+
+    clean_query = (
+        query.replace("≥", ">=")
+             .replace("≤", "<=")
+             .replace("≠", "!=")
+             .replace("→", "->")
+             .replace("```kql", "")
+             .replace("```", "")
+             .strip()
+    )
+
+    payload = {"query": clean_query}
+    if timespan and "ago(" not in clean_query.lower():
+        payload["timespan"] = timespan
+
+    async with httpx.AsyncClient(timeout=25.0) as client:
+        resp = await client.post(
+            url,
+            headers={"Authorization": f"Bearer {token}"},
+            json=payload,
+        )
+        if resp.status_code != 200:
+            raise HTTPException(
+                status_code=resp.status_code,
+                detail=f"Azure Log Analytics error: {resp.text[:400]}",
+            )
+        tables = resp.json().get("tables", [])
+        if not tables:
+            return {"columns": [], "rows": [], "total": 0}
+        cols = [c["name"] for c in tables[0]["columns"]]
+        rows = [dict(zip(cols, row)) for row in tables[0]["rows"]]
+        return {"columns": cols, "rows": rows, "total": len(rows)}
+
 async def run_kql(query: str, timespan: str = "P7D") -> list[dict]:
-    try:
-        token = await get_azure_token("https://api.loganalytics.io/.default")
-        url = f"https://api.loganalytics.io/v1/workspaces/{WS_ID}/query"
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(url, headers={"Authorization": f"Bearer {token}"}, json={"query": query, "timespan": timespan})
-            if resp.status_code != 200:
-                return []
-            tables = resp.json().get("tables", [])
-            if not tables:
-                return []
-            cols = [c["name"] for c in tables[0]["columns"]]
-            return [dict(zip(cols, row)) for row in tables[0]["rows"]]
-    except Exception:
-        return []
+    res = await run_kql_full(query, timespan)
+    return res["rows"]
+
+@app.post("/api/lab/kql-execute")
+async def execute_kql_query(payload: KqlQueryRequest):
+    return await run_kql_full(payload.query, payload.timespan)
 
 # --- Non-Blocking Background Sentinel Comment Sync ---
 # synced_to_sentinel: 0 = pending/syncing, 1 = synced, -1 = failed
@@ -311,7 +343,6 @@ class WorkNoteRequest(BaseModel):
     author: str = "SOC Analyst"
     note: str
 
-class KqlQueryRequest(BaseModel):
     query: str
     timespan: str = "PT24H"
 
@@ -892,8 +923,6 @@ async def translate_siem_query(body: TranslateQueryRequest):
     return {"target_dialect": body.target_dialect, "translated_query": (resp.text or "").replace("```", "").strip()}
 
 @app.post("/api/lab/kql-execute")
-async def execute_kql_query(payload: KqlQueryRequest):
-    return {"rows": await run_kql(payload.query, payload.timespan)}
 
 # --- 10. Phase 3: Entity 360 Map, IOC Lookup & CMDB Auto-Update ---
 @app.get("/api/entities/360")

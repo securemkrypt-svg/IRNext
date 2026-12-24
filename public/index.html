@@ -91,6 +91,12 @@
   .cyber-glow-bottom {
     background: radial-gradient(circle at 85% 85%, rgba(16, 185, 129, 0.09), transparent 45%);
   }
+
+  textarea, pre, code, .font-mono {
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
+  }
+  
 </style>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
@@ -422,8 +428,16 @@
         <input id="save-hunt-name" type="text" placeholder="Hunt Name..." class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs" />
         <button type="button" onclick="saveCurrentHunt(this)" class="px-4 py-2 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold">Save Hunt</button>
       </div>
-      <pre id="kql-results" class="bg-slate-900 border border-slate-800 rounded-xl p-4 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-80"></pre>
-    </main>
+        <div id="kql-meta" class="hidden flex items-center justify-between text-[11px] font-mono text-slate-400">
+        <span id="kql-count">0 rows</span>
+        <button type="button" onclick="toggleKqlViewMode()" id="kql-view-btn"
+          class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300 text-[10px]">
+          Switch to Raw JSON
+        </button>
+      </div>
+      <div id="kql-results" class="bg-[#0b1221] border border-slate-800 rounded-xl overflow-auto max-h-[420px] text-[11px] font-mono text-slate-400 p-4">
+        Run a KQL query above to view results.
+      </div>    </main>
 
     <!-- 03 · HUNT: SIEM QUERY BUILDER -->
     <main id="view-hunt-builder" class="hidden flex-1 overflow-y-auto p-6 max-w-5xl space-y-4">
@@ -1239,7 +1253,21 @@ async function promptStageTransition(incId, targetStage) {
   }
 }
 
-async function loadSavedHunts() {
+async function copySavedHunt(btn) {
+  const query = btn.getAttribute("data-query") || "";
+  if (!query) return;
+  try {
+    await navigator.clipboard.writeText(query);
+    showToast("KQL query copied to clipboard.");
+    const orig = btn.textContent;
+    btn.textContent = "✓ Copied";
+    setTimeout(() => { btn.textContent = orig; }, 1500);
+  } catch {
+    showToast("Failed to copy query.", true);
+  }
+}
+
+    async function loadSavedHunts() {
   const el = document.getElementById("saved-hunts-list");
   try {
     const list = await safeJsonFetch("/api/hunts");
@@ -1251,6 +1279,10 @@ async function loadSavedHunts() {
             <span class="ml-1.5 px-2 py-0.5 rounded bg-cyan-950/60 border border-cyan-500/40 text-cyan-300 font-mono text-[10px]">${escapeHtml(h.dialect || "KQL")}</span>
           </div>
           <div class="flex items-center gap-2">
+            <button type="button" data-query="${escapeHtml(h.query_text)}" onclick="copySavedHunt(this)"
+              class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-cyan-300 text-[11px] font-mono">
+              Copy
+            </button>
             <button type="button" onclick="runSavedHunt('${escapeHtml(h.id)}')"
               class="px-3 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-300 text-[11px] font-semibold">
               ▶ Run KQL
@@ -1267,8 +1299,9 @@ async function loadSavedHunts() {
     el.innerHTML = `<div class="text-xs text-rose-400">${escapeHtml(e.message)}</div>`;
   }
 }
-
-    async function deleteHunt(id) { await safeJsonFetch(`/api/hunts/${id}`, { method: "DELETE" }); loadSavedHunts(); }
+    
+    async function deleteHunt(id) { 
+      await safeJsonFetch(`/api/hunts/${id}`, { method: "DELETE" }); loadSavedHunts(); }
 
     async function generateKql() {
       const p = document.getElementById("kql-prompt").value.trim();
@@ -1279,16 +1312,91 @@ async function loadSavedHunts() {
       } catch (e) { showToast(e.message, true); }
     }
 
-    async function runKqlEditor() {
-      const q = document.getElementById("kql-editor").value.trim();
-      if (!q) return;
-      try {
-        const d = await safeJsonFetch("/api/lab/kql-execute", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: q }) });
-        document.getElementById("kql-results").textContent = JSON.stringify(d.rows, null, 2);
-      } catch (e) { showToast(e.message, true); }
-    }
+  let kqlLastResult = { columns: [], rows: [] };
+let kqlViewMode = "table"; // "table" | "json"
 
- async function saveCurrentHunt(btn) {
+function renderKqlOutput() {
+  const outEl = document.getElementById("kql-results");
+  const metaEl = document.getElementById("kql-meta");
+  const countEl = document.getElementById("kql-count");
+  const btnEl = document.getElementById("kql-view-btn");
+
+  const cols = kqlLastResult.columns || [];
+  const rows = kqlLastResult.rows || [];
+
+  if (!rows.length) {
+    metaEl?.classList.add("hidden");
+    outEl.className = "bg-[#0b1221] border border-slate-800 rounded-xl p-6 text-center text-xs font-mono text-slate-400";
+    outEl.textContent = "No results found.";
+    return;
+  }
+
+  metaEl?.classList.remove("hidden");
+  if (countEl) countEl.textContent = `${rows.length} row${rows.length === 1 ? "" : "s"} • ${cols.length} column${cols.length === 1 ? "" : "s"}`;
+  if (btnEl) btnEl.textContent = kqlViewMode === "table" ? "Switch to Raw JSON" : "Switch to Table";
+
+  if (kqlViewMode === "json") {
+    outEl.className = "bg-black border border-slate-800 rounded-xl overflow-auto max-h-[420px] p-4 text-[11px] font-mono text-emerald-300 whitespace-pre";
+    outEl.textContent = JSON.stringify(rows, null, 2);
+    return;
+  }
+
+  outEl.className = "bg-[#0b1221] border border-slate-800 rounded-xl overflow-auto max-h-[420px]";
+  outEl.innerHTML = `
+    <table class="w-full text-left text-xs border-collapse font-mono">
+      <thead class="sticky top-0 bg-[#070b14] text-cyan-300 text-[10px] uppercase border-b border-slate-800 z-10">
+        <tr>
+          <th class="px-3 py-2 text-slate-500 w-10">#</th>
+          ${cols.map(c => `<th class="px-3 py-2 whitespace-nowrap">${escapeHtml(c)}</th>`).join("")}
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-800/60 text-[11px] text-slate-200">
+        ${rows.map((r, idx) => `
+          <tr class="hover:bg-slate-800/40">
+            <td class="px-3 py-1.5 text-slate-500">${idx + 1}</td>
+            ${cols.map(c => {
+              const val = r[c] === null || r[c] === undefined ? "" : String(r[c]);
+              return `<td class="px-3 py-1.5 max-w-[320px] truncate whitespace-nowrap" title="${escapeHtml(val)}">${escapeHtml(val)}</td>`;
+            }).join("")}
+          </tr>`).join("")}
+      </tbody>
+    </table>`;
+}
+
+function toggleKqlViewMode() {
+  kqlViewMode = kqlViewMode === "table" ? "json" : "table";
+  renderKqlOutput();
+}
+
+async function runKqlEditor() {
+  const q = document.getElementById("kql-editor").value.trim();
+  const outEl = document.getElementById("kql-results");
+  if (!q) return showToast("Enter a KQL query first.", true);
+
+  outEl.className = "bg-[#0b1221] border border-slate-800 rounded-xl p-4 text-[11px] font-mono text-cyan-300";
+  outEl.textContent = "Running KQL query...";
+
+  try {
+    const d = await safeJsonFetch("/api/lab/kql-execute", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: q }),
+    });
+    kqlLastResult = {
+      columns: d.columns || (d.rows?.[0] ? Object.keys(d.rows[0]) : []),
+      rows: d.rows || [],
+    };
+    kqlViewMode = "table";
+    renderKqlOutput();
+  } catch (e) {
+    document.getElementById("kql-meta")?.classList.add("hidden");
+    outEl.className = "bg-rose-950/30 border border-rose-500/40 rounded-xl p-4 text-[11px] font-mono text-rose-300 whitespace-pre-wrap";
+    outEl.textContent = `Error: ${e.message}`;
+    showToast(e.message, true);
+  }
+}
+
+    async function saveCurrentHunt(btn) {
   const nameEl = document.getElementById("save-hunt-name");
   const editorEl = document.getElementById("kql-editor");
   const name = nameEl.value.trim();
@@ -1946,7 +2054,6 @@ async function runExplorerQuery() {
   }
 }
 
-
 function renderExplorerDashboard(rows) {
   document.getElementById("ex-kpi-total").textContent = rows.length;
   document.getElementById("ex-kpi-high").textContent = rows.filter(r => ["High", "Critical"].includes(r.severity)).length;
@@ -1991,7 +2098,6 @@ function renderExplorerDashboard(rows) {
   draw("ex-chart-stage", "bar", countBy("current_stage"), ["#22d3ee", "#818cf8", "#f59e0b", "#a855f7", "#10b981"]);
   draw("ex-chart-verdict", "doughnut", countBy("ai_verdict"), ["#f43f5e", "#f59e0b", "#10b981", "#38bdf8", "#475569"]);
 }
-
 
 function exportExplorer(fmt) {
   const p = getExplorerParams();
