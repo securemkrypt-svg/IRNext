@@ -1,4 +1,4 @@
-# MKRYPT — IRNext SOC Command Center
+# MKRYPT - IRNext SOC Command Center
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-ir--next--mu.vercel.app-06b6d4?style=for-the-badge)](https://ir-next-mu.vercel.app/)
 [![Portfolio](https://img.shields.io/badge/Portfolio-MKRYPT-0f172a?style=for-the-badge)](https://securemkrypt-svg.github.io/trailtwo/)
