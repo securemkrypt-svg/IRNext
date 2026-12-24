@@ -352,6 +352,10 @@
   <!-- Summary Strip -->
   <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
     <div>Showing <span id="ex-row-count" class="text-cyan-300 font-bold">0</span> rows from <span id="ex-active-table" class="text-white">incidents_joined</span></div>
+    <button type="button" onclick="clearExplorerColFilters()"
+      class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-mono text-slate-300">
+      Clear Column Filters
+    </button>
     <div class="flex items-center gap-2">
       <span>Sort:</span>
       <select id="ex-sort" onchange="runExplorerQuery()" class="bg-[#0b1221] border border-slate-700 rounded px-2 py-0.5 text-[11px] text-slate-200">
@@ -2173,13 +2177,65 @@ function renderExplorerDashboard(rows) {
   draw("ex-chart-verdict", "doughnut", countBy("ai_verdict"), ["#f43f5e", "#f59e0b", "#10b981", "#38bdf8", "#475569"]);
 }
 
-function exportExplorer(fmt) {
-  const p = getExplorerParams();
-  p.set("format", fmt);
-  p.set("limit", "2000");
-  window.location.href = `/api/explorer/export?${p.toString()}`;
-  showToast(`Downloading ${explorerTable}.${fmt}...`);
+
+function getFilteredExplorerRows() {
+  const activeFilters = Object.entries(explorerColFilters).filter(([, v]) => v.trim() !== "");
+  if (!activeFilters.length) return explorerRowsCache;
+  return explorerRowsCache.filter(row =>
+    activeFilters.every(([col, query]) => {
+      const cellVal = row[col] === null || row[col] === undefined ? "" : String(row[col]);
+      return cellVal.toLowerCase().includes(query.trim().toLowerCase());
+    })
+  );
 }
+
+function escapeDelimitedCell(val, delimiter) {
+  const s = val === null || val === undefined ? "" : String(val);
+  if (s.includes(delimiter) || s.includes('"') || s.includes("\n") || s.includes("\r")) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+function exportExplorer(fmt) {
+  const rows = getFilteredExplorerRows();
+  const cols = explorerColsCache.length ? explorerColsCache : (rows[0] ? Object.keys(rows[0]) : []);
+
+  if (!rows.length) {
+    return showToast("No filtered rows to export.", true);
+  }
+
+  const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
+  const isFiltered = Object.values(explorerColFilters).some(v => v.trim() !== "");
+  const filename = `mkrypt_${explorerTable}${isFiltered ? "_filtered" : ""}_${stamp}.${fmt}`;
+
+  let content = "";
+  let mime = "text/plain;charset=utf-8;";
+
+  if (fmt === "json") {
+    content = JSON.stringify({ table: explorerTable, filtered: isFiltered, count: rows.length, rows }, null, 2);
+    mime = "application/json;charset=utf-8;";
+  } else {
+    const delimiter = fmt === "tsv" ? "\t" : ",";
+    const header = cols.map(c => escapeDelimitedCell(c, delimiter)).join(delimiter);
+    const body = rows.map(r => cols.map(c => escapeDelimitedCell(r[c], delimiter)).join(delimiter)).join("\n");
+    content = `${header}\n${body}`;
+    mime = fmt === "tsv" ? "text/tab-separated-values;charset=utf-8;" : "text/csv;charset=utf-8;";
+  }
+
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+
+  showToast(`Exported ${rows.length} row${rows.length === 1 ? "" : "s"} to ${filename}`);
+}
+
 if (window.lucide) lucide.createIcons();
 
 let globeInstance = null;
