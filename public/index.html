@@ -175,6 +175,20 @@
 
 
     </nav>
+    <div class="p-2.5 border-t border-slate-800/80 space-y-2">
+      <button type="button" onclick="openCmdPalette()"
+        class="sidebar-label w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#070b14] border border-slate-800 hover:border-cyan-500/40 text-[11px] font-mono text-slate-400">
+        <span>Quick Jump...</span>
+        <kbd class="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] text-cyan-300">Ctrl+K</kbd>
+      </button>
+    <a href="https://securemkrypt-svg.github.io/trailtwo/" target="_blank" rel="noopener noreferrer"
+     class="sidebar-label flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-cyan-950/30 border border-cyan-500/30 text-[11px] font-mono text-cyan-300 hover:bg-cyan-950/60">
+      <span>MKRYPT Portfolio</span><span>↗</span>
+    </a>
+      <div id="sidebar-health" class="sidebar-label px-2 text-[10px] font-mono text-slate-500 flex items-center gap-1.5">
+        <span class="w-1.5 h-1.5 rounded-full bg-slate-600"></span> Checking API...
+      </div>
+    </div>
   </aside>
 
   <!-- ANIMATED CYBER BACKGROUND -->
@@ -680,6 +694,66 @@
     let selectedIncId = null;
     let charts = {};
     let cyInstance = null;
+
+    const CMD_VIEWS = [
+  { id: "overview", label: "01 · SOC Dashboard" },
+  { id: "explorer", label: "01 · Data Explorer" },
+  { id: "work", label: "02 · Investigate Alerts" },
+  { id: "hunt-ask", label: "03 · Ask AI (RAG)" },
+  { id: "hunt-saved", label: "03 · Saved Hunts" },
+  { id: "hunt-kql", label: "03 · Hunt (KQL)" },
+  { id: "hunt-builder", label: "03 · Query Builder" },
+  { id: "hunt-360", label: "03 · Entity 360 Map" },
+  { id: "hunt-ioc", label: "03 · IOC Lookup" },
+  { id: "hunt-cmdb", label: "03 · CMDB Auto-Update" },
+  { id: "det-apt", label: "04 · APT Signatures" },
+  { id: "det-rules", label: "04 · Alert Rules" },
+  { id: "det-map", label: "04 · Threat Map" },
+  { id: "sandbox", label: "05 · Hybrid Sandbox" },
+  { id: "intel-news", label: "06 · OSINT & Attack News" },
+];
+
+function openCmdPalette() {
+  document.getElementById("cmd-palette").classList.remove("hidden");
+  const inp = document.getElementById("cmd-input");
+  inp.value = "";
+  renderCmdItems("");
+  inp.focus();
+}
+function closeCmdPalette() {
+  document.getElementById("cmd-palette").classList.add("hidden");
+}
+function renderCmdItems(q) {
+  const term = (q || "").toLowerCase();
+  const items = CMD_VIEWS.filter(v => v.label.toLowerCase().includes(term));
+  document.getElementById("cmd-list").innerHTML = items.map(v => `
+    <button type="button" onclick="switchView('${v.id}'); closeCmdPalette();"
+      class="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-800 text-slate-200 font-mono">
+      ${v.label}
+    </button>`).join("") || `<div class="p-3 text-slate-500 text-center">No matching view</div>`;
+}
+document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    openCmdPalette();
+  } else if (e.key === "Escape") {
+    closeCmdPalette();
+  }
+});
+
+async function updateSidebarHealth() {
+  const el = document.getElementById("sidebar-health");
+  if (!el) return;
+  try {
+    const h = await safeJsonFetch("/api/health");
+    const ok = h.turso_configured && h.workspace_configured;
+    el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${ok ? "bg-emerald-400" : "bg-amber-400"}"></span> ${ok ? "All Systems Ready" : "Partial Lab Config"}`;
+  } catch {
+    el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-rose-400"></span> API Offline`;
+  }
+}
+updateSidebarHealth();
+
 
     function showToast(msg, isErr = false) {
       const el = document.getElementById("toast");
@@ -2288,6 +2362,17 @@ async function loadThreatMap() {
     <span>Feedback</span>
   </button>
 </div>
-  
+ 
+<!--  COMMAND PALETTE -->
+<div id="cmd-palette" class="hidden fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-start justify-center pt-24 p-4"
+     onclick="if(event.target===this) closeCmdPalette()">
+  <div class="w-full max-w-md rounded-2xl bg-[#0b1221] border border-cyan-500/40 shadow-2xl overflow-hidden">
+    <input id="cmd-input" type="text" placeholder="Jump to view (e.g., Threat Map, KQL, Sandbox)..."
+      oninput="renderCmdItems(this.value)"
+      class="w-full bg-[#070b14] border-b border-slate-800 px-4 py-3 text-xs font-mono text-white outline-none" />
+    <div id="cmd-list" class="max-h-72 overflow-y-auto p-2 space-y-1 text-xs"></div>
+  </div>
+</div>
+
 </body>
 </html>
