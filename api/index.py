@@ -221,6 +221,7 @@ async def ensure_db():
         "ALTER TABLE sandbox_jobs ADD COLUMN incident_id TEXT",
         "ALTER TABLE work_notes ADD COLUMN sync_error TEXT",
         "ALTER TABLE ir_lifecycle ADD COLUMN mitre_tactics TEXT",
+        "ALTER TABLE ir_lifecycle ADD COLUMN human_verdict TEXT",
     ):
         try:
             await turso_exec(alter_sql)
@@ -324,6 +325,44 @@ async def _bg_sync_sentinel_comment(incident_id: str, comment_id: str, author: s
         except Exception:
             pass
 
+async def _bg_learn_from_case(incident_id: str):
+    """Automatically embeds title + entities + work notes + AI/Human verdicts into Turso RAG memory."""
+    try:
+        ir_rows, ent_rows, note_rows = await turso_batch([
+            (
+                "SELECT title, severity, ai_verdict, human_verdict, last_justification FROM ir_lifecycle WHERE incident_id = ? LIMIT 1",
+                [incident_id],
+            ),
+            (
+                "SELECT kind, value FROM incident_entities WHERE incident_id = ?",
+                [incident_id],
+            ),
+            (
+                "SELECT author, note FROM work_notes WHERE incident_id = ? ORDER BY created_at DESC LIMIT 10",
+                [incident_id],
+            ),
+        ])
+        if not ir_rows:
+            return
+        ir = ir_rows[0]
+        entities_txt = ", ".join(f"{e['kind']}: {e['value']}" for e in ent_rows if e.get("value"))
+        notes_txt = " | ".join(f"{n['author']}: {n['note']}" for n in note_rows if n.get("note"))
+
+        doc_text = (
+            f"Title: {ir.get('title') or ''} | Severity: {ir.get('severity') or ''} | "
+            f"Entities: {entities_txt} | AI Verdict: {ir.get('ai_verdict') or 'None'} | "
+            f"Human Verdict: {ir.get('human_verdict') or 'Pending'} | "
+            f"Justification: {ir.get('last_justification') or ''} | Notes: {notes_txt}"
+        )
+        vec = await _get_embedding(doc_text, task_type="RETRIEVAL_DOCUMENT")
+        if vec:
+            await turso_exec(
+                "UPDATE ir_lifecycle SET embedding_json = ? WHERE incident_id = ?",
+                [json.dumps(vec), incident_id],
+            )
+    except Exception:
+        pass
+
 # --- 4. Schemas ---
 class AnalystRegisterRequest(BaseModel):
     name: str
@@ -347,9 +386,6 @@ class StageTransitionRequest(BaseModel):
 class WorkNoteRequest(BaseModel):
     author: str = "SOC Analyst"
     note: str
-
-    query: str
-    timespan: str = "PT24H"
 
 class SandboxSubmitRequest(BaseModel):
     incident_id: Optional[str] = None
@@ -653,6 +689,7 @@ async def assign_incident_once(incident_id: str, body: AssignRequest, background
 
 @app.post("/api/incidents/{incident_id}/notes")
 async def add_nonblocking_work_note(incident_id: str, body: WorkNoteRequest, background_tasks: BackgroundTasks):
+    background_tasks.add_task(_bg_learn_from_case, incident_id)
     await ensure_db()
     comment_id = str(uuid.uuid4())
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -672,8 +709,10 @@ async def add_nonblocking_work_note(incident_id: str, body: WorkNoteRequest, bac
         "created_at": now_iso,
     }
 
+
 @app.post("/api/incidents/{incident_id}/stage")
 async def transition_ir_stage(incident_id: str, body: StageTransitionRequest, background_tasks: BackgroundTasks):
+    background_tasks.add_task(_bg_learn_from_case, incident_id)
     await ensure_db()
     if len(body.justification.strip()) < 5:
         raise HTTPException(status_code=400, detail="Proper justification (min 5 characters) is required")
@@ -687,9 +726,18 @@ async def transition_ir_stage(incident_id: str, body: StageTransitionRequest, ba
     comment_id = str(uuid.uuid4())
     note_msg = f"[IR Phase: {body.target_stage}] Assignee: {body.assignee} | Justification: {body.justification.strip()}"
 
+    human_map = {
+    "TruePositive": "True Positive",
+    "BenignPositive": "Benign Positive",
+    "FalsePositive": "False Positive",
+     }
+    h_verdict = human_map.get(body.classification) if body.target_stage == "Resolution" else None
+
     await turso_batch([
         ("INSERT INTO ir_lifecycle (incident_id, ticket_number, title, severity, assignee, current_stage, created_utc, sla_minutes, last_justification) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(incident_id) DO UPDATE SET ticket_number = COALESCE(NULLIF(ir_lifecycle.ticket_number, ''), excluded.ticket_number), title = COALESCE(NULLIF(ir_lifecycle.title, ''), excluded.title), severity = COALESCE(NULLIF(ir_lifecycle.severity, ''), excluded.severity), created_utc = COALESCE(ir_lifecycle.created_utc, excluded.created_utc), assignee = excluded.assignee, current_stage = excluded.current_stage, last_justification = excluded.last_justification", [incident_id, body.ticket_number, body.title, body.severity, body.assignee, body.target_stage, body.created_utc or now_iso, sla_mins, body.justification.strip()]),
-        (f"UPDATE ir_lifecycle SET {col} = COALESCE({col}, ?) WHERE incident_id = ?", [now_iso, incident_id]),
+        ( f"UPDATE ir_lifecycle SET {col} = COALESCE({col}, ?), human_verdict = COALESCE(?, human_verdict) WHERE incident_id = ?",
+        [now_iso, h_verdict, incident_id],
+       ),
         ("UPDATE ticket_state SET assigned_to = ?, snow_state = ?, updated_at = ? WHERE incident_id = ?", [body.assignee, "Resolved" if body.target_stage == "Resolution" else "In Progress", now_iso, incident_id]),
         ("INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, sync_error, created_at) VALUES (?, ?, ?, ?, 0, NULL, ?)", [comment_id, incident_id, body.assignee, note_msg, now_iso]),
     ])
@@ -928,8 +976,6 @@ async def translate_siem_query(body: TranslateQueryRequest):
         config=types.GenerateContentConfig(temperature=0.1, max_output_tokens=500),
     )
     return {"target_dialect": body.target_dialect, "translated_query": (resp.text or "").replace("```", "").strip()}
-
-@app.post("/api/lab/kql-execute")
 
 # --- 10. Phase 3: Entity 360 Map, IOC Lookup & CMDB Auto-Update ---
 @app.get("/api/entities/360")
@@ -1812,6 +1858,101 @@ async def get_ai_human_correlation():
         "labels": labels,
         "matrix": matrix,
         "mismatches": mismatches[:10],
+    }
+
+@app.get("/api/intel/learning-metrics")
+async def get_learning_metrics():
+    await ensure_db()
+    rows = await turso_exec(
+        """
+        SELECT incident_id, ticket_number, title, severity, current_stage,
+               ai_verdict, human_verdict, last_justification, embedding_json, created_utc
+        FROM ir_lifecycle
+        ORDER BY created_utc ASC
+        """
+    )
+
+    total = len(rows)
+    embedded_count = sum(1 for r in rows if r.get("embedding_json"))
+    rag_coverage_pct = round((embedded_count / total) * 100, 1) if total else 0.0
+
+    # Per-rule agreement & earned autonomy gate
+    rule_map = {}
+    compared_cases = []
+    for r in rows:
+        ai = r.get("ai_verdict")
+        hu = r.get("human_verdict")
+        title = r.get("title") or "Untitled Alert"
+        st = rule_map.setdefault(title, {
+            "rule": title,
+            "total": 0,
+            "verified": 0,
+            "agreed": 0,
+            "disagreed": 0,
+            "fp": 0,
+        })
+        st["total"] += 1
+        if hu and "false" in hu.lower():
+            st["fp"] += 1
+        if ai and hu:
+            compared_cases.append(r)
+            st["verified"] += 1
+            if ai == hu:
+                st["agreed"] += 1
+            else:
+                st["disagreed"] += 1
+
+    rule_autonomy = []
+    auto_eligible_count = 0
+    for st in rule_map.values():
+        v = st["verified"]
+        acc = round((st["agreed"] / v) * 100, 1) if v else None
+        if v >= 10 and acc is not None and acc >= 95.0:
+            tier = "Auto-Triage Eligible"
+            auto_eligible_count += 1
+        elif v >= 3 and acc is not None and acc >= 80.0:
+            tier = "Draft Mode"
+        else:
+            tier = "Human-in-the-Loop"
+        rule_autonomy.append({
+            **st,
+            "agreement_pct": acc,
+            "tier": tier,
+        })
+
+    # False Positive Reduction Trend (first half vs second half of closed/verified cases)
+    closed_with_verdict = [r for r in rows if r.get("human_verdict") or r.get("ai_verdict")]
+    half = len(closed_with_verdict) // 2
+    fp_first_half = fp_second_half = None
+    if half >= 2:
+        early = closed_with_verdict[:half]
+        recent = closed_with_verdict[-half:]
+        fp_first_half = round(
+            sum(1 for r in early if "false" in (r.get("human_verdict") or r.get("ai_verdict") or "").lower()) / len(early) * 100, 1
+        )
+        fp_second_half = round(
+            sum(1 for r in recent if "false" in (r.get("human_verdict") or r.get("ai_verdict") or "").lower()) / len(recent) * 100, 1
+        )
+
+    overall_agreed = sum(1 for r in compared_cases if r.get("ai_verdict") == r.get("human_verdict"))
+    overall_acc = round((overall_agreed / len(compared_cases)) * 100, 1) if compared_cases else None
+
+    return {
+        "total_incidents": total,
+        "embedded_count": embedded_count,
+        "rag_coverage_pct": rag_coverage_pct,
+        "total_compared": len(compared_cases),
+        "overall_agreement_pct": overall_acc,
+        "auto_eligible_rules": auto_eligible_count,
+        "fp_trend": {
+            "early_pct": fp_first_half,
+            "recent_pct": fp_second_half,
+        },
+        "rule_autonomy": sorted(
+            rule_autonomy,
+            key=lambda x: (x["verified"], x["total"]),
+            reverse=True,
+        )[:12],
     }
 
 # --- Localhost Frontend Serving ---

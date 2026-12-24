@@ -214,7 +214,7 @@
           <select id="ov-range" onchange="toggleCustomDateInputs()" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono">
             <option value="all" selected>All Time</option>
             <option value="24h">Last 24h</option>
-            <option value="7d" selected>Last 7 Days</option>
+            <option value="7d">Last 7 Days</option>
             <option value="30d">Last 30 Days</option>
             <option value="custom">Custom Range</option>
           </select>
@@ -250,8 +250,84 @@
     <div id="adv-tuning" class="space-y-2 text-xs text-slate-400">Analyzing rule FP rates...</div>
   </div>
       </div>
+     <!-- AI vs Human Verdict Correlation -->
+      <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-xs font-mono uppercase text-indigo-300">AI vs. Human Verdict Correlation</h3>
+            <p class="text-[10px] font-mono text-slate-500">Live calibration comparing Gemini Triage against Sentinel/analyst Resolution verdicts</p>
+          </div>
+          <span id="corr-rate" class="px-2.5 py-1 rounded-full bg-indigo-950/70 border border-indigo-500/40 text-indigo-300 text-[11px] font-mono">
+            Agreement: --
+          </span>
+        </div>
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div id="corr-matrix" class="overflow-x-auto text-xs font-mono text-slate-400">
+            Loading confusion matrix...
+          </div>
+          <div class="space-y-2">
+            <div class="text-[10px] font-mono uppercase text-slate-400">Recent Disagreements (AI != Human)</div>
+            <div id="corr-mismatches" class="space-y-1.5 text-xs text-slate-400 max-h-40 overflow-y-auto">
+              Checking for mismatches...
+            </div>
+          </div>
+        </div>
+      </div>
 
+      <!-- AI Learning & Autonomy Readiness Dashboard -->
+      <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-4 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-xs font-mono uppercase text-cyan-300">AI Learning &amp; Autonomy Readiness</h3>
+            <p class="text-[10px] font-mono text-slate-500">Tracks RAG memory growth, Gemini vs. Human calibration, and rules cleared for Auto-Triage</p>
+          </div>
+          <button type="button" onclick="loadLearningMetrics()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-mono text-cyan-300">
+            ↻ Refresh Learning
+          </button>
+        </div>
+
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <div class="p-3 rounded-lg bg-[#070b14] border border-slate-800">
+            <div class="text-[10px] font-mono uppercase text-slate-400">RAG Memory Coverage</div>
+            <div id="lrn-rag-pct" class="text-xl font-bold text-cyan-300 mt-1">--%</div>
+            <div id="lrn-rag-sub" class="text-[10px] font-mono text-slate-500 mt-0.5">0 / 0 embedded</div>
+          </div>
+          <div class="p-3 rounded-lg bg-[#070b14] border border-slate-800">
+            <div class="text-[10px] font-mono uppercase text-slate-400">AI vs Human Agreement</div>
+            <div id="lrn-acc-pct" class="text-xl font-bold text-emerald-400 mt-1">--%</div>
+            <div id="lrn-acc-sub" class="text-[10px] font-mono text-slate-500 mt-0.5">0 verified pairs</div>
+          </div>
+          <div class="p-3 rounded-lg bg-[#070b14] border border-slate-800">
+            <div class="text-[10px] font-mono uppercase text-slate-400">Auto-Triage Eligible</div>
+            <div id="lrn-auto-cnt" class="text-xl font-bold text-indigo-300 mt-1">0</div>
+            <div class="text-[10px] font-mono text-slate-500 mt-0.5">Rules &gt;=95% (&gt;=10 cases)</div>
+          </div>
+          <div class="p-3 rounded-lg bg-[#070b14] border border-slate-800">
+            <div class="text-[10px] font-mono uppercase text-slate-400">FP Rate Trend</div>
+            <div id="lrn-fp-trend" class="text-xl font-bold text-amber-300 mt-1">--</div>
+            <div class="text-[10px] font-mono text-slate-500 mt-0.5">Early half vs. Recent half</div>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto bg-[#070b14] border border-slate-800 rounded-lg">
+          <table class="w-full text-left text-[11px] font-mono border-collapse">
+            <thead class="text-slate-400 uppercase text-[10px] border-b border-slate-800">
+              <tr>
+                <th class="p-2.5">Detection Rule</th>
+                <th class="p-2.5 text-center">Total</th>
+                <th class="p-2.5 text-center">Verified</th>
+                <th class="p-2.5 text-center">Agreement</th>
+                <th class="p-2.5 text-right">Autonomy Gate</th>
+              </tr>
+            </thead>
+            <tbody id="lrn-rules-body" class="divide-y divide-slate-800/60 text-slate-200">
+              <tr><td colspan="5" class="p-4 text-center text-slate-500">Loading learning metrics...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>   
     </main>
+
     <!-- 01 · OVERVIEW: DATA EXPLORER -->
 <main id="view-explorer" class="hidden flex-1 overflow-y-auto p-5 flex flex-col gap-4 bg-[#070b14]">
   <!-- Header & Export Bar -->
@@ -827,6 +903,39 @@ updateSidebarHealth();
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
       return data;
     }
+  
+    async function loadOverview() {
+      try {
+        const range = document.getElementById("ov-range").value;
+        let url = `/api/dashboard/overview?range=${encodeURIComponent(range)}`;
+        if (range === "custom") {
+          const f = document.getElementById("ov-from").value, t = document.getElementById("ov-to").value;
+          if (!f || !t) return showToast("Select both start and end dates", true);
+          url += `&from_date=${encodeURIComponent(f)}&to_date=${encodeURIComponent(t)}`;
+        }
+        const d = await safeJsonFetch(url);
+        document.getElementById("kpi-open").textContent = d.open_alerts;
+        document.getElementById("kpi-critical").textContent = d.open_critical;
+        document.getElementById("kpi-closed").textContent = d.closed_count;
+        document.getElementById("kpi-total").textContent = d.total_incidents;
+
+        const draw = (id, type, labels, vals, colors) => {
+          if (charts[id]) charts[id].destroy();
+          charts[id] = new Chart(document.getElementById(id), {
+            type,
+            data: { labels, datasets: [{ data: vals, backgroundColor: colors, borderWidth: 0 }] },
+            options: { plugins: { legend: { labels: { color: "#cbd5e1", font: { size: 10 } } } }, scales: type === "doughnut" ? {} : { x: { ticks: { color: "#94a3b8" } }, y: { ticks: { color: "#94a3b8" } } } }
+          });
+        };
+        draw("chart-top-alerts", "bar", d.top_alerts.map(x => x.title.slice(0, 22)), d.top_alerts.map(x => x.count), "#06b6d4");
+        draw("chart-mitre", "bar", d.top_mitre.map(x => x.tactic), d.top_mitre.map(x => x.count), "#818cf8");
+        draw("chart-closed", "doughnut", Object.keys(d.closed_status), Object.values(d.closed_status), ["#f43f5e", "#f59e0b", "#10b981", "#64748b"]);
+
+        loadTuningAdvisor();
+        loadVerdictCorrelation();
+        loadLearningMetrics();
+      } catch (e) { showToast(e.message, true); }
+    }
 
     // --- 01 · OVERVIEW ---
  async function loadTuningAdvisor() {
@@ -856,6 +965,97 @@ updateSidebarHealth();
   }
 }
 loadTuningAdvisor();
+
+async function loadVerdictCorrelation() {
+      try {
+        const d = await safeJsonFetch("/api/intel/verdict-correlation");
+        const rateEl = document.getElementById("corr-rate");
+        rateEl.textContent = d.agreement_pct !== null
+          ? `Agreement: ${d.agreement_pct}% (${d.agreed_count}/${d.total_compared})`
+          : "Agreement: Pending closed cases";
+
+        const labels = d.labels || ["True Positive", "Benign Positive", "False Positive"];
+        const m = d.matrix || {};
+
+        document.getElementById("corr-matrix").innerHTML = `
+          <table class="w-full text-center border-collapse text-[11px]">
+            <thead>
+              <tr class="text-slate-400 border-b border-slate-800">
+                <th class="p-2 text-left text-[10px]">AI / Human</th>
+                ${labels.map(h => `<th class="p-2">${escapeHtml(h.replace(" Positive", ""))}</th>`).join("")}
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/60">
+              ${labels.map(ai => `
+                <tr>
+                  <td class="p-2 text-left text-cyan-300 font-semibold">${escapeHtml(ai.replace(" Positive", ""))}</td>
+                  ${labels.map(hu => {
+                    const count = m[ai]?.[hu] ?? 0;
+                    const isMatch = ai === hu;
+                    const cellCls = isMatch
+                      ? (count > 0 ? "bg-emerald-950/60 text-emerald-300 font-bold" : "text-slate-600")
+                      : (count > 0 ? "bg-rose-950/60 text-rose-300 font-bold" : "text-slate-600");
+                    return `<td class="p-2 rounded ${cellCls}">${count}</td>`;
+                  }).join("")}
+                </tr>`).join("")}
+            </tbody>
+          </table>`;
+
+        document.getElementById("corr-mismatches").innerHTML = (d.mismatches || []).map(x => `
+          <div class="p-2 rounded-lg bg-[#070b14] border border-rose-500/30 space-y-0.5">
+            <div class="flex items-center justify-between text-[10px] font-mono">
+              <button type="button" onclick="openIncidentByTicket('${escapeHtml(x.ticket_number)}')" class="text-cyan-400 hover:underline font-bold">
+                ${escapeHtml(x.ticket_number)} ↗
+              </button>
+              <span class="text-rose-300">AI: ${escapeHtml(x.ai_verdict)} vs Human: ${escapeHtml(x.human_verdict)}</span>
+            </div>
+            <div class="text-[11px] text-slate-300 truncate">${escapeHtml(x.title)}</div>
+          </div>`).join("") || `<div class="text-xs text-slate-500">Zero disagreements so far — AI and analysts are aligned.</div>`;
+      } catch (e) {
+        console.warn("Correlation load error:", e);
+      }
+    }
+
+    async function loadLearningMetrics() {
+      try {
+        const d = await safeJsonFetch("/api/intel/learning-metrics");
+        document.getElementById("lrn-rag-pct").textContent = `${d.rag_coverage_pct}%`;
+        document.getElementById("lrn-rag-sub").textContent = `${d.embedded_count} / ${d.total_incidents} embedded`;
+
+        document.getElementById("lrn-acc-pct").textContent =
+          d.overall_agreement_pct !== null ? `${d.overall_agreement_pct}%` : "Pending";
+        document.getElementById("lrn-acc-sub").textContent = `${d.total_compared} verified pair${d.total_compared === 1 ? "" : "s"}`;
+
+        document.getElementById("lrn-auto-cnt").textContent = d.auto_eligible_rules ?? 0;
+
+        const fp = d.fp_trend || {};
+        document.getElementById("lrn-fp-trend").textContent =
+          fp.early_pct !== null && fp.recent_pct !== null ? `${fp.early_pct}% -> ${fp.recent_pct}%` : "Need more data";
+
+        const rows = d.rule_autonomy || [];
+        document.getElementById("lrn-rules-body").innerHTML = rows.map(r => {
+          const tierCls = r.tier === "Auto-Triage Eligible"
+            ? "bg-emerald-950/70 border-emerald-500/40 text-emerald-300"
+            : r.tier === "Draft Mode"
+              ? "bg-cyan-950/70 border-cyan-500/40 text-cyan-300"
+              : "bg-slate-800 border-slate-700 text-slate-300";
+          return `
+            <tr class="hover:bg-slate-800/30">
+              <td class="p-2.5 text-white max-w-[280px] truncate" title="${escapeHtml(r.rule)}">${escapeHtml(r.rule)}</td>
+              <td class="p-2.5 text-center text-slate-400">${r.total}</td>
+              <td class="p-2.5 text-center text-cyan-300">${r.verified}</td>
+              <td class="p-2.5 text-center">${r.agreement_pct !== null ? `${r.agreement_pct}%` : "--"}</td>
+              <td class="p-2.5 text-right">
+                <span class="px-2 py-0.5 rounded border text-[10px] ${tierCls}">${escapeHtml(r.tier)}</span>
+              </td>
+            </tr>`;
+        }).join("") || `<tr><td colspan="5" class="p-4 text-center text-slate-500">No tracked rules yet.</td></tr>`;
+      } catch (e) {
+        console.warn("Learning metrics error:", e);
+      }
+    }
+
+    
 
     // --- 02 · WORK (NON-BLOCKING SYNC ICONS) ---
     function syncIconHtml(status, errMsg) {
