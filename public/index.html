@@ -157,7 +157,7 @@
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 class="text-xl font-bold text-white">SOC Operations Overview</h1>
-          <p class="text-xs text-slate-400 font-mono">Live Turso + Sentinel Telemetry</p>
+          <p class="text-xs text-slate-400 font-mono">Dashboard of Operational Insights</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <select id="ov-range" onchange="toggleCustomDateInputs()" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono">
@@ -185,16 +185,16 @@
         <div class="bg-slate-900 border border-slate-800 rounded-xl p-4"><h3 class="text-xs font-mono uppercase text-slate-400 mb-3">Closed Status</h3><canvas id="chart-closed" height="200"></canvas></div>
       </div>
     </main>
-    <!-- 01 · OVERVIEW: CUSTOM DATA EXPLORER & DASHBOARD -->
+    <!-- 01 · OVERVIEW: DATA EXPLORER -->
 <main id="view-explorer" class="hidden flex-1 overflow-y-auto p-5 flex flex-col gap-4 bg-[#070b14]">
   <!-- Header & Export Bar -->
   <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
     <div>
       <h2 class="text-lg font-bold text-white flex items-center gap-2">
         <i data-lucide="table-2" class="w-5 h-5 text-cyan-400"></i>
-        Custom Data Explorer &amp; Dashboard
+        Data Explorer
       </h2>
-      <p class="text-xs font-mono text-slate-400">ServiceNow-Style Reporting • Live Charts • All Turso Tables • Filter &amp; Download</p>
+      <p class="text-xs font-mono text-slate-400">Filter and Download Data</p>
     </div>
     <div class="flex flex-wrap items-center gap-2">
       <button type="button" onclick="exportExplorer('csv')" class="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-300 text-xs font-semibold">↓ Export CSV</button>
@@ -214,7 +214,7 @@
     <div id="ex-table-pills" class="flex flex-wrap gap-1.5"></div>
   </div>
 
-  <!-- ServiceNow-Style Filter Bar -->
+  <!--Filter Bar -->
   <div id="ex-filter-bar" class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-3.5 grid grid-cols-2 md:grid-cols-4 lg:grid-cols-9 gap-2.5 items-end">
     <div class="col-span-2">
       <label class="block text-[10px] font-mono uppercase text-slate-400 mb-1">Search All Columns</label>
@@ -246,12 +246,14 @@
       </select>
     </div>
     <div>
-      <label class="block text-[10px] font-mono uppercase text-slate-400 mb-1">From Date</label>
-      <input id="ex-from" type="date" onchange="runExplorerQuery()" class="w-full bg-[#070b14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 outline-none focus:border-cyan-500" />
+      <label class="block text-[10px] font-mono uppercase text-slate-400 mb-1">From Date &amp; Time</label>
+      <input id="ex-from" type="datetime-local" onchange="onExplorerDateChange()"
+        class="w-full bg-[#070b14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 outline-none focus:border-cyan-500" />
     </div>
     <div>
-      <label class="block text-[10px] font-mono uppercase text-slate-400 mb-1">To Date</label>
-      <input id="ex-to" type="date" onchange="runExplorerQuery()" class="w-full bg-[#070b14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 outline-none focus:border-cyan-500" />
+      <label class="block text-[10px] font-mono uppercase text-slate-400 mb-1">To Date &amp; Time</label>
+      <input id="ex-to" type="datetime-local" onchange="onExplorerDateChange()"
+        class="w-full bg-[#070b14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-slate-200 outline-none focus:border-cyan-500" />
     </div>
     <div class="flex gap-1.5">
       <button type="button" onclick="runExplorerQuery()" class="flex-1 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold text-white">Apply Filter</button>
@@ -259,7 +261,7 @@
     </div>
   </div>
 
-  <!-- Live KPI Strip & 3 Charts -->
+  <!-- Live KPI Indicators & 3 Charts -->
   <div id="ex-dashboard-strip" class="space-y-3">
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
       <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-3">
@@ -328,8 +330,8 @@
     <div class="p-4 border-b border-slate-800/80 space-y-3">
       <div class="flex items-start justify-between">
         <div>
-          <h2 class="text-sm font-bold text-white">Sentinel Incident Queue</h2>
-          <p class="text-[11px] font-mono text-slate-400">Live SLA Clock &amp; Bidirectional Sync</p>
+          <h2 class="text-sm font-bold text-white">Incident Queue</h2>
+          <p class="text-[11px] font-mono text-slate-400">Investigate and manage security incidents</p>
         </div>
         <button type="button" onclick="loadIncidents()" class="px-3 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-200">
           ↻ Refresh
@@ -367,7 +369,7 @@
         <input id="ask-input" type="text" placeholder="e.g., How many High severity alerts are in the database?" class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white" />
         <button type="button" onclick="runAskRag()" class="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold">Ask AI</button>
       </div>
-      <div id="ask-output" class="bg-slate-900 border border-slate-800 rounded-xl p-4 text-xs text-slate-200 whitespace-pre-wrap leading-relaxed">Ask a question above to query exact Turso counts + incident context.</div>
+      <div id="ask-output" class="bg-slate-900 border border-slate-800 rounded-xl p-4 text-xs text-slate-200 whitespace-pre-wrap leading-relaxed">Ask a question above to query exact previous occurances and incident context.</div>
     </main>
 
     <!-- 03 · HUNT: SAVED HUNTS -->
@@ -378,7 +380,7 @@
 
     <!-- 03 · HUNT: KQL GENERATOR -->
     <main id="view-hunt-kql" class="hidden flex-1 overflow-y-auto p-6 max-w-5xl space-y-4">
-      <h2 class="text-lg font-bold text-white">Hunt — KQL Generator &amp; Runner</h2>
+      <h2 class="text-lg font-bold text-white">Hunt - KQL Generator &amp; Runner</h2>
       <div class="flex gap-2">
         <input id="kql-prompt" type="text" placeholder="Describe hunt: e.g., Failed RDP logons grouped by IP last 24h" class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white" />
         <button type="button" onclick="generateKql()" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold">Generate KQL</button>
@@ -432,7 +434,7 @@
     <!-- 03 · HUNT: CMDB AUTO-UPDATE -->
     <main id="view-hunt-cmdb" class="hidden flex-1 overflow-y-auto p-6 max-w-5xl space-y-4">
       <div class="flex items-center justify-between">
-        <h2 class="text-lg font-bold text-white">CMDB Asset Inventory (Auto-Sync)</h2>
+        <h2 class="text-lg font-bold text-white">CMDB Asset Inventory</h2>
         <button type="button" onclick="syncCmdb()" class="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold">↻ Sync from Sentinel Heartbeat</button>
       </div>
       <div id="cmdb-table" class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden"></div>
@@ -487,7 +489,7 @@
       <!-- Active Attacker IP Table -->
       <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl overflow-hidden">
         <div class="px-4 py-2.5 border-b border-slate-800/80 text-[11px] font-mono uppercase tracking-wider text-slate-400">
-          Active Attacker Sources (Sentinel Entities)
+          Active Attacker Sources
         </div>
         <div id="tm-table" class="overflow-x-auto max-h-60"></div>
       </div>
@@ -503,9 +505,9 @@
           <div>
             <h2 class="font-bold text-lg text-white flex items-center gap-2">
               <i data-lucide="flask-conical" class="w-5 h-5 text-emerald-400"></i>
-              Hybrid Analysis v2 Detonation Sandbox
+              Hybrid Sandbox
             </h2>
-            <p class="text-xs font-mono text-slate-400">6-Hour Smart Turso Cache • Live Partial Engine Streaming • RAG Threat Correlation</p>
+            <p class="text-xs font-mono text-slate-400">Live Sandboxing and Correlation</p>
           </div>
           <div class="flex items-center gap-2">
             <span id="sb-status" class="text-[11px] font-mono px-3 py-1 rounded-full bg-slate-950 border border-slate-700 text-slate-400">Standby</span>
@@ -548,11 +550,11 @@
         <div id="sb-rag-banner" class="hidden p-4 rounded-xl bg-cyan-950/30 border border-cyan-500/40 space-y-2.5">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2 text-xs font-mono font-bold text-cyan-300">
-              <span>⚡ TURSO DB CACHE HIT (&lt; 6 HOURS OLD) • RAG INTELLIGENCE BRIEFING</span>
+              <span>⚡ Referencing Cache and Intelligence</span>
               <span id="sb-cache-age" class="px-2 py-0.5 rounded bg-slate-900 border border-cyan-500/30 text-[10px] text-cyan-200"></span>
             </div>
             <button type="button" onclick="submitSandbox(true)" class="px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 text-[11px] font-semibold">
-              ↻ Still Retry Fresh Scan
+              ↻ Fresh Scan
             </button>
           </div>
           <div id="sb-rag-text" class="text-xs text-slate-200 whitespace-pre-wrap leading-relaxed bg-[#070b14]/80 p-3 rounded-lg border border-slate-800"></div>
@@ -609,6 +611,12 @@
     <button type="button" onclick="loadIntelFeed()" class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-cyan-300">
       ↻ Refresh Feeds
     </button>
+  </div>
+
+  <!-- Safety Notice -->
+  <div class="flex items-start gap-2.5 p-3 rounded-xl bg-amber-950/30 border border-amber-500/40 text-xs text-amber-200 font-mono">
+    <span class="shrink-0">⚠</span>
+    <span><strong>External Link Caution:</strong> Direct clicking is disabled for analyst safety. Copy the URL below and inspect it in an isolated browser or submit it to <strong>05 · Sandbox</strong> before visiting.</span>
   </div>
 
   <div id="intel-feed-list" class="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -1538,7 +1546,21 @@ function inspectSavedSandbox(type, val, forceRetry, jobId = "", state = "") {
     // Boot
     loadAnalysts().then(() => loadOverview());
     
-    async function loadIntelFeed() {
+async function copyIntelUrl(btn) {
+  const url = btn.getAttribute("data-url") || "";
+  if (!url) return;
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast("Post URL copied to clipboard — open cautiously.");
+    const orig = btn.textContent;
+    btn.textContent = "✓ Copied";
+    setTimeout(() => { btn.textContent = orig; }, 1500);
+  } catch (e) {
+    showToast("Failed to copy URL. Copy it manually from the box.", true);
+  }
+}
+
+async function loadIntelFeed() {
   const el = document.getElementById("intel-feed-list");
   el.innerHTML = `<div class="text-xs font-mono text-slate-400">Pulling OSINT RSS feeds &amp; extracting IOCs...</div>`;
   try {
@@ -1548,22 +1570,33 @@ function inspectSavedSandbox(type, val, forceRetry, jobId = "", state = "") {
       el.innerHTML = `<div class="text-xs text-slate-500">No advisories returned.</div>`;
       return;
     }
-    el.innerHTML = items.map((item, i) => `
+    el.innerHTML = items.map(item => `
       <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-4 flex flex-col justify-between gap-3">
         <div class="space-y-2">
           <div class="flex items-center justify-between text-[10px] font-mono">
             <span class="px-2 py-0.5 rounded bg-cyan-950/60 border border-cyan-500/40 text-cyan-300">${escapeHtml(item.source)}</span>
             <span class="text-slate-500">${escapeHtml(item.published || "")}</span>
           </div>
-          <a href="${escapeHtml(item.link)}" target="_blank" rel="noopener noreferrer" class="block text-sm font-semibold text-white hover:text-cyan-300 leading-snug">
+          <div class="text-sm font-semibold text-white leading-snug">
             ${escapeHtml(item.title)}
-          </a>
+          </div>
           <p class="text-xs text-slate-400 leading-relaxed line-clamp-3">${escapeHtml(item.summary || "")}</p>
           ${(item.iocs && item.iocs.length) ? `
             <div class="flex flex-wrap gap-1.5 pt-1">
               ${item.iocs.map(ioc => `<span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 font-mono text-[10px] text-amber-300">${escapeHtml(ioc)}</span>`).join("")}
             </div>` : ""}
+
+          ${item.link ? `
+            <div class="flex items-center gap-2 pt-1.5">
+              <input type="text" readonly value="${escapeHtml(item.link)}"
+                class="flex-1 min-w-0 bg-[#070b14] border border-slate-800 rounded-lg px-2.5 py-1 text-[10px] font-mono text-slate-400 select-all outline-none" />
+              <button type="button" data-url="${escapeHtml(item.link)}" onclick="copyIntelUrl(this)"
+                class="shrink-0 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[10px] font-mono text-cyan-300">
+                Copy URL
+              </button>
+            </div>` : ""}
         </div>
+
         <div class="flex items-center gap-2 pt-2 border-t border-slate-800/70">
           <button type="button" onclick="createDetectionFromIntel('${escapeHtml(item.title.replace(/'/g, ""))}', '${escapeHtml((item.iocs || []).join(", "))}')"
             class="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/40 border border-cyan-500/40 text-cyan-300 text-[11px] font-semibold">
@@ -1574,7 +1607,7 @@ function inspectSavedSandbox(type, val, forceRetry, jobId = "", state = "") {
   } catch (e) {
     el.innerHTML = `<div class="text-xs text-rose-400">Error loading feeds: ${escapeHtml(e.message)}</div>`;
   }
-}
+} 
 
 async function createDetectionFromIntel(title, iocs) {
   switchView("hunt-kql");
@@ -1621,7 +1654,43 @@ function sendFeedbackWhatsApp() {
 let explorerTable = "incidents_joined";
 let exCharts = {};
 
+function getLocalNowIsoMinute() {
+  const now = new Date();
+  const offsetMs = now.getTimezoneOffset() * 60000;
+  return new Date(now.getTime() - offsetMs).toISOString().slice(0, 16);
+}
+
+function syncExplorerDateBounds() {
+  const maxNow = getLocalNowIsoMinute();
+  const fromEl = document.getElementById("ex-from");
+  const toEl = document.getElementById("ex-to");
+  if (fromEl) fromEl.max = maxNow;
+  if (toEl) toEl.max = maxNow;
+}
+
+function onExplorerDateChange() {
+  syncExplorerDateBounds();
+  const fromEl = document.getElementById("ex-from");
+  const toEl = document.getElementById("ex-to");
+  const now = new Date();
+
+  if (fromEl?.value && new Date(fromEl.value) > now) {
+    fromEl.value = getLocalNowIsoMinute();
+    showToast("From Date & Time capped at current system time.", true);
+  }
+  if (toEl?.value && new Date(toEl.value) > now) {
+    toEl.value = getLocalNowIsoMinute();
+    showToast("To Date & Time capped at current system time.", true);
+  }
+  if (fromEl?.value && toEl?.value && new Date(fromEl.value) > new Date(toEl.value)) {
+    return showToast("From Date & Time must be earlier than To Date & Time.", true);
+  }
+  runExplorerQuery();
+}
+
 function getExplorerParams() {
+  const fromVal = document.getElementById("ex-from")?.value || "";
+  const toVal = document.getElementById("ex-to")?.value || "";
   return new URLSearchParams({
     table: explorerTable,
     q: document.getElementById("ex-q")?.value.trim() || "",
@@ -1629,8 +1698,8 @@ function getExplorerParams() {
     stage: document.getElementById("ex-stage")?.value || "ALL",
     assignee: document.getElementById("ex-assignee")?.value || "ALL",
     verdict: document.getElementById("ex-verdict")?.value || "ALL",
-    from_date: document.getElementById("ex-from")?.value || "",
-    to_date: document.getElementById("ex-to")?.value || "",
+    from_date: fromVal ? new Date(fromVal).toISOString() : "",
+    to_date: toVal ? new Date(toVal).toISOString() : "",
     sort_dir: document.getElementById("ex-sort")?.value || "DESC",
     limit: document.getElementById("ex-limit")?.value || "500",
   });
@@ -1696,6 +1765,60 @@ function resetExplorerFilters() {
   runExplorerQuery();
 }
 
+let explorerRowsCache = [];
+let explorerColsCache = [];
+let explorerColFilters = {};
+
+function renderExplorerTableBody(rows) {
+  const tbody = document.getElementById("ex-tbody");
+  const countEl = document.getElementById("ex-row-count");
+  if (countEl) countEl.textContent = rows.length;
+
+  if (explorerTable === "incidents_joined") {
+    renderExplorerDashboard(rows);
+  }
+
+  if (!explorerColsCache.length || !rows.length) {
+    tbody.innerHTML = `<tr><td colspan="${Math.max(1, explorerColsCache.length)}" class="p-6 text-center text-slate-500">No rows match your column filters.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = rows.map(r => `
+    <tr class="hover:bg-slate-800/40">
+      ${explorerColsCache.map(c => {
+        const val = r[c] === null || r[c] === undefined ? "" : String(r[c]);
+        return `<td class="px-3 py-2 max-w-[260px] truncate" title="${escapeHtml(val)}">${escapeHtml(val)}</td>`;
+      }).join("")}
+    </tr>`).join("");
+}
+
+function applyExplorerColumnFilters() {
+  const activeFilters = Object.entries(explorerColFilters).filter(([, v]) => v.trim() !== "");
+  if (!activeFilters.length) {
+    renderExplorerTableBody(explorerRowsCache);
+    return;
+  }
+
+  const filtered = explorerRowsCache.filter(row =>
+    activeFilters.every(([col, query]) => {
+      const cellVal = row[col] === null || row[col] === undefined ? "" : String(row[col]);
+      return cellVal.toLowerCase().includes(query.trim().toLowerCase());
+    })
+  );
+  renderExplorerTableBody(filtered);
+}
+
+function onExplorerColFilter(col, value) {
+  explorerColFilters[col] = value;
+  applyExplorerColumnFilters();
+}
+
+function clearExplorerColFilters() {
+  explorerColFilters = {};
+  document.querySelectorAll("#ex-thead input[data-col-filter]").forEach(inp => { inp.value = ""; });
+  renderExplorerTableBody(explorerRowsCache);
+}
+
 async function runExplorerQuery() {
   const thead = document.getElementById("ex-thead");
   const tbody = document.getElementById("ex-tbody");
@@ -1704,32 +1827,37 @@ async function runExplorerQuery() {
 
   try {
     const d = await safeJsonFetch(`/api/explorer/query?${getExplorerParams().toString()}`);
-    const rows = d.rows || [];
-    countEl.textContent = d.total || 0;
+    explorerRowsCache = d.rows || [];
+    explorerColsCache = d.columns || [];
+    explorerColFilters = {};
 
-    if (explorerTable === "incidents_joined") {
-      renderExplorerDashboard(rows);
-    }
-
-    const cols = d.columns || [];
-    if (!cols.length || !rows.length) {
+    if (!explorerColsCache.length) {
       thead.innerHTML = "";
+      if (countEl) countEl.textContent = 0;
       tbody.innerHTML = `<tr><td class="p-6 text-center text-slate-500">No rows match your filter.</td></tr>`;
       return;
     }
-    thead.innerHTML = `<tr>${cols.map(c => `<th class="px-3 py-2.5 whitespace-nowrap">${escapeHtml(c)}</th>`).join("")}</tr>`;
-    tbody.innerHTML = rows.map(r => `
-      <tr class="hover:bg-slate-800/40">
-        ${cols.map(c => {
-          const val = r[c] === null || r[c] === undefined ? "" : String(r[c]);
-          return `<td class="px-3 py-2 max-w-[260px] truncate" title="${escapeHtml(val)}">${escapeHtml(val)}</td>`;
-        }).join("")}
-      </tr>`).join("");
+
+    // Row 1: Column titles | Row 2: Per-column search [] inputs
+    thead.innerHTML = `
+      <tr>
+        ${explorerColsCache.map(c => `<th class="px-3 pt-2.5 pb-1.5 whitespace-nowrap">${escapeHtml(c)}</th>`).join("")}
+      </tr>
+      <tr class="border-b border-slate-800">
+        ${explorerColsCache.map(c => `
+          <th class="px-2 pb-2 font-normal">
+            <input type="text" data-col-filter="${escapeHtml(c)}"
+              placeholder="Search..."
+              oninput="onExplorerColFilter('${escapeHtml(c).replace(/'/g, "\\'")}', this.value)"
+              class="w-full min-w-[96px] bg-[#0b1221] border border-slate-700/80 rounded px-2 py-1 text-[10px] font-mono normal-case text-slate-200 placeholder-slate-500 outline-none focus:border-cyan-500" />
+          </th>`).join("")}
+      </tr>`;
+
+    renderExplorerTableBody(explorerRowsCache);
   } catch (e) {
     tbody.innerHTML = `<tr><td class="p-4 text-rose-400">${escapeHtml(e.message)}</td></tr>`;
   }
 }
-
 
 async function loadSandboxHistory() {
   try {
