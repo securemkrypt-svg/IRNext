@@ -495,29 +495,104 @@
 
 
     <!-- 05 · SANDBOX -->
-    <main id="view-sandbox" class="hidden flex-1 overflow-y-auto p-6 max-w-5xl space-y-5">
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
-        <div class="flex items-center justify-between border-b border-slate-800 pb-3">
-          <div><h2 class="font-bold text-lg text-white">URL &amp; Malware Detonation Sandbox</h2><p class="text-xs font-mono text-slate-400">Hybrid Analysis v2 QuickScan • Case-Linked RAG</p></div>
-          <span id="sb-status" class="text-[11px] font-mono px-3 py-1 rounded-full bg-slate-950 border border-slate-700 text-slate-400">Standby</span>
+    <!-- 05 · SANDBOX (HYBRID ANALYSIS v2 + 6H TURSO RAG CACHE + PARTIAL STREAMING) -->
+    <main id="view-sandbox" class="hidden flex-1 overflow-y-auto p-6 space-y-5 bg-[#070b14]">
+      <!-- Header, Search Bar & Recent Searches Strip -->
+      <div class="bg-[#0b1221] border border-slate-800/80 rounded-2xl p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
+          <div>
+            <h2 class="font-bold text-lg text-white flex items-center gap-2">
+              <i data-lucide="flask-conical" class="w-5 h-5 text-emerald-400"></i>
+              Hybrid Analysis v2 Detonation Sandbox
+            </h2>
+            <p class="text-xs font-mono text-slate-400">6-Hour Smart Turso Cache • Live Partial Engine Streaming • RAG Threat Correlation</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <span id="sb-status" class="text-[11px] font-mono px-3 py-1 rounded-full bg-slate-950 border border-slate-700 text-slate-400">Standby</span>
+            <button type="button" onclick="loadSandboxHistory()" class="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200">↻ Refresh Ledger</button>
+          </div>
         </div>
+
         <div class="flex flex-wrap gap-2">
-          <input id="sb-ticket" type="text" placeholder="Ticket (e.g., INC-04406)" class="w-40 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono" />
-          <select id="sb-type" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono"><option value="url">URL QuickScan</option><option value="hash">SHA-256 / MD5</option></select>
-          <input id="sb-input" type="text" placeholder="https://example.com or hash..." class="flex-1 min-w-[240px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono" />
-          <button type="button" onclick="submitSandbox()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white">Execute Scan</button>
+          <input id="sb-ticket" type="text" placeholder="Ticket (e.g., INC-05129)" class="w-44 bg-[#070b14] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white outline-none focus:border-cyan-500" />
+          <select id="sb-type" class="bg-[#070b14] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-slate-200 outline-none focus:border-cyan-500">
+            <option value="url">URL QuickScan</option>
+            <option value="hash">SHA-256 / MD5 Lookup</option>
+          </select>
+          <input id="sb-input" type="text" placeholder="https://example.com or 4b81c54bd25f984e6d75110f2960bf4055c2a1a49882f28809fc17bf9055298d"
+            onkeydown="if(event.key==='Enter') submitSandbox(false)"
+            class="flex-1 min-w-[260px] bg-[#070b14] border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white outline-none focus:border-cyan-500" />
+          <button type="button" onclick="submitSandbox(false)" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white">
+            Execute Scan
+          </button>
+          <button type="button" id="sb-retry-btn" onclick="submitSandbox(true)" class="px-3.5 py-2 rounded-lg bg-amber-600/20 hover:bg-amber-600/40 border border-amber-500/40 text-amber-300 text-xs font-semibold" title="Bypass 6-hour cache and force fresh detonation">
+            ↻ Force Retry
+          </button>
         </div>
-        <div id="sb-jobs" class="space-y-2 text-xs font-mono text-slate-400">Submit a URL or hash above to view results.</div>
+
+        <!-- Recent Searches Strip (Loaded from Turso sandbox_jobs) -->
+        <div class="pt-3 border-t border-slate-800/70 space-y-1.5">
+          <div class="flex items-center justify-between text-[10px] font-mono uppercase text-slate-400">
+            <span>Recent Searches</span>
+            <span id="sb-recent-count" class="text-slate-500">0 saved</span>
+          </div>
+          <div id="sb-recent-list" class="flex flex-wrap gap-2 text-[11px] font-mono">
+            <span class="text-slate-500">No recent scans yet.</span>
+          </div>
+        </div>
       </div>
-            <!-- Recent Searches Strip (Loaded from Turso sandbox_jobs) -->
-      <div class="pt-3 border-t border-slate-800/70 space-y-1.5">
-        <div class="flex items-center justify-between text-[10px] font-mono uppercase text-slate-400">
-          <span>Recent Searches</span>
-          <span id="sb-recent-count" class="text-slate-500">0 saved</span>
+
+      <!-- Active Detonation Telemetry Dashboard -->
+      <div id="sb-dashboard" class="hidden space-y-4">
+        <!-- 6-Hour Cache & RAG Intelligence Banner -->
+        <div id="sb-rag-banner" class="hidden p-4 rounded-xl bg-cyan-950/30 border border-cyan-500/40 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2 text-xs font-mono font-bold text-cyan-300">
+              <span>⚡ TURSO DB CACHE HIT (&lt; 6 HOURS OLD) • RAG INTELLIGENCE BRIEFING</span>
+              <span id="sb-cache-age" class="px-2 py-0.5 rounded bg-slate-900 border border-cyan-500/30 text-[10px] text-cyan-200"></span>
+            </div>
+            <button type="button" onclick="submitSandbox(true)" class="px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 text-[11px] font-semibold">
+              ↻ Still Retry Fresh Scan
+            </button>
+          </div>
+          <div id="sb-rag-text" class="text-xs text-slate-200 whitespace-pre-wrap leading-relaxed bg-[#070b14]/80 p-3 rounded-lg border border-slate-800"></div>
+          <div id="sb-rag-incidents" class="flex flex-wrap gap-1.5 text-[11px] font-mono"></div>
         </div>
-        <div id="sb-recent-list" class="flex flex-wrap gap-2 text-[11px] font-mono">
-          <span class="text-slate-500">No recent scans yet.</span>
+
+        <!-- 4 Telemetry KPI Cards -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-4">
+            <div class="text-[10px] font-mono uppercase text-slate-400">Verdict</div>
+            <div id="sb-kpi-verdict" class="text-lg font-bold text-white mt-1">--</div>
+          </div>
+          <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-4">
+            <div class="text-[10px] font-mono uppercase text-slate-400">Threat Score</div>
+            <div id="sb-kpi-score" class="text-lg font-bold text-cyan-300 mt-1">-- / 100</div>
+          </div>
+          <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-4">
+            <div class="text-[10px] font-mono uppercase text-slate-400">SHA-256 Sample</div>
+            <div id="sb-kpi-sha" class="text-xs font-mono text-slate-200 truncate mt-1.5" title="">--</div>
+          </div>
+          <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-4">
+            <div class="text-[10px] font-mono uppercase text-slate-400">External Telemetry</div>
+            <div id="sb-kpi-link" class="mt-1.5 text-xs font-mono text-slate-500">No report link</div>
+          </div>
         </div>
+
+        <!-- Scanner Engines Breakdown -->
+        <div id="sb-scanners-box" class="hidden bg-[#0b1221] border border-slate-800/80 rounded-xl p-4 space-y-2">
+          <div class="text-[11px] font-mono uppercase text-slate-400">Multi-AV &amp; URL Scanner Engines</div>
+          <div id="sb-scanners-grid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2"></div>
+        </div>
+      </div>
+
+      <!-- Saved Sandbox History Table (Turso DB) -->
+      <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl overflow-hidden">
+        <div class="px-4 py-2.5 border-b border-slate-800/80 flex items-center justify-between text-[11px] font-mono uppercase text-slate-400">
+          <span>Saved Sandbox Detonations</span>
+          <span id="sb-history-count" class="text-cyan-300">0 records</span>
+        </div>
+        <div id="sb-jobs" class="overflow-x-auto max-h-80"></div>
       </div>
     </main>
 
@@ -588,6 +663,7 @@
       if (v === "det-rules") loadAlertRules();
       if (v === "det-map") loadThreatMap();
       if (v === "explorer") loadExplorerTables();
+      if (v === "sandbox") loadSandboxHistory();
     }
 
     function toggleCustomDateInputs() {
@@ -1218,26 +1294,247 @@ async function promptStageTransition(incId, targetStage) {
     }
 
     // --- 05 · SANDBOX ---
-    async function submitSandbox() {
-      const ticket_number = document.getElementById("sb-ticket").value.trim() || "MANUAL";
-      const artifact_type = document.getElementById("sb-type").value;
-      const artifact_value = document.getElementById("sb-input").value.trim();
-      if (!artifact_value) return showToast("Enter a URL or hash", true);
-      document.getElementById("sb-status").textContent = "Scanning...";
-      try {
-        const d = await safeJsonFetch("/api/sandbox/submit", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ticket_number, artifact_type, artifact_value }),
+   let sbPoller = null;
+
+function setSandboxBadge(text, style = "idle") {
+  const el = document.getElementById("sb-status");
+  if (!el) return;
+  const classes = {
+    idle: "bg-slate-950 border-slate-700 text-slate-400",
+    active: "bg-cyan-950/80 border-cyan-500/50 text-cyan-300 animate-pulse",
+    cached: "bg-indigo-950/80 border-indigo-500/50 text-indigo-300",
+    success: "bg-emerald-950/80 border-emerald-500/50 text-emerald-300",
+    error: "bg-rose-950/80 border-rose-500/50 text-rose-300",
+  };
+  el.textContent = text;
+  el.className = `text-[11px] font-mono px-3 py-1 rounded-full border ${classes[style] || classes.idle}`;
+}
+
+function startSandboxPoller(jobId) {
+  if (sbPoller) clearInterval(sbPoller);
+  let attempts = 0;
+  const maxAttempts = 12; // 12 x 10s = 2 minutes max
+  setSandboxBadge("⏳ Streaming engines...", "active");
+
+  sbPoller = setInterval(async () => {
+    attempts++;
+    try {
+      const d = await safeJsonFetch(`/api/sandbox/status/${encodeURIComponent(jobId)}`);
+      if (d.state === "PARTIAL" || d.state === "SUCCESS") {
+        renderSandboxDashboard({
+          state: d.state,
+          cached: false,
+          job: d.job,
+          verdict: d.job?.verdict,
+          threat_score: d.job?.threat_score,
+          sha256: d.job?.sha256,
+          scanners: d.scanners || [],
+          report_url: d.report_url,
         });
-        document.getElementById("sb-status").textContent = d.state;
-        document.getElementById("sb-jobs").innerHTML = `<div class="p-3 rounded-lg bg-slate-950 border border-emerald-500/40 text-emerald-200">State: ${escapeHtml(d.state)} | Verdict: ${escapeHtml(d.verdict || "In Progress")} | Score: ${escapeHtml(d.threat_score ?? "-")} ${d.report_url ? `| <a href="${escapeHtml(d.report_url)}" target="_blank" class="underline text-cyan-400">Report ↗</a>` : ""}</div>`;
-      } catch (e) {
-        document.getElementById("sb-status").textContent = "Error";
-        showToast(e.message, true);
+        if (d.state === "PARTIAL") {
+          setSandboxBadge(`⏳ Partial (${d.completed_engines}/${d.total_engines} engines)`, "active");
+        }
       }
+
+      if (d.state === "SUCCESS" || attempts >= maxAttempts) {
+        clearInterval(sbPoller);
+        sbPoller = null;
+        setSandboxBadge(d.state === "SUCCESS" ? "SUCCESS" : "PARTIAL (Max poll reached)", d.state === "SUCCESS" ? "success" : "idle");
+        await loadSandboxHistory();
+        showToast(d.state === "SUCCESS" ? "Hybrid Analysis scan complete!" : "Showing partial results — click ↻ Retry later if needed.");
+      }
+    } catch (e) {
+      clearInterval(sbPoller);
+      sbPoller = null;
+      setSandboxBadge("Poll Error", "error");
+    }
+  }, 10000);
+}
+
+function renderSandboxDashboard(d) {
+  const dash = document.getElementById("sb-dashboard");
+  if (!dash) return;
+  dash.classList.remove("hidden");
+
+  const verdict = (d.verdict || d.state || "IN_PROGRESS").toUpperCase();
+  const vEl = document.getElementById("sb-kpi-verdict");
+  vEl.textContent = verdict;
+  vEl.className = verdict.includes("MALICIOUS")
+    ? "text-lg font-bold text-rose-400 mt-1"
+    : verdict.includes("SUSPICIOUS")
+      ? "text-lg font-bold text-amber-300 mt-1"
+      : verdict.includes("PROGRESS") || verdict.includes("PARTIAL")
+        ? "text-lg font-bold text-cyan-300 animate-pulse mt-1"
+        : "text-lg font-bold text-emerald-400 mt-1";
+
+  const score = d.threat_score !== null && d.threat_score !== undefined ? `${d.threat_score} / 100` : "Pending";
+  document.getElementById("sb-kpi-score").textContent = score;
+
+  const sha = d.sha256 || d.job?.sha256 || "--";
+  const shaEl = document.getElementById("sb-kpi-sha");
+  shaEl.textContent = sha;
+  shaEl.title = sha;
+
+  const rUrl = d.report_url || d.job?.report_url || (sha !== "--" ? `https://hybrid-analysis.com/sample/${sha}` : "");
+  document.getElementById("sb-kpi-link").innerHTML = rUrl
+    ? `<a href="${escapeHtml(rUrl)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-cyan-950/70 border border-cyan-500/40 text-cyan-300 hover:underline">Open Hybrid Analysis ↗</a>`
+    : `<span class="text-slate-500">Generating report link...</span>`;
+
+  // 6-Hour Cache + RAG Banner
+  const ragBanner = document.getElementById("sb-rag-banner");
+  if (d.cached) {
+    ragBanner.classList.remove("hidden");
+    document.getElementById("sb-cache-age").textContent = `${d.age_hours}h ago • Next auto-refresh in ${d.next_auto_retry_mins}m`;
+    document.getElementById("sb-rag-text").textContent = d.rag_summary || "Cached result loaded from Turso DB.";
+    const rel = d.related_incidents || [];
+    document.getElementById("sb-rag-incidents").innerHTML = rel.length
+      ? `<span class="text-slate-400">Correlated Tickets:</span>` + rel.map(r => `<span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-300">${escapeHtml(r.ticket_number || "INC")} (${escapeHtml(r.severity)})</span>`).join("")
+      : `<span class="text-slate-500">No correlated Sentinel tickets in DB yet.</span>`;
+  } else {
+    ragBanner.classList.add("hidden");
+  }
+
+  // Scanners Grid
+  const scanners = d.scanners || [];
+  const scBox = document.getElementById("sb-scanners-box");
+  if (scanners.length) {
+    scBox.classList.remove("hidden");
+    document.getElementById("sb-scanners-grid").innerHTML = scanners.map(s => {
+      const st = (s.status || "clean").toLowerCase();
+      const cls = st === "malicious"
+        ? "border-rose-500/40 text-rose-300"
+        : st === "suspicious"
+          ? "border-amber-500/40 text-amber-300"
+          : st.includes("queue") || st.includes("pending") || st.includes("no result")
+            ? "border-cyan-500/30 text-cyan-300 animate-pulse"
+            : "border-slate-800 text-slate-300";
+      return `<div class="p-2 rounded-lg bg-[#070b14] border ${cls} text-[11px] font-mono">
+        <div class="font-bold truncate">${escapeHtml(s.name || "Scanner")}</div>
+        <div class="text-[10px] opacity-80">${escapeHtml(s.status || "clean")}</div>
+      </div>`;
+    }).join("");
+  } else {
+    scBox.classList.add("hidden");
+  }
+}
+
+async function submitSandbox(forceRetry = false) {
+  const ticket_number = document.getElementById("sb-ticket").value.trim() || "MANUAL";
+  const artifact_type = document.getElementById("sb-type").value;
+  const artifact_value = document.getElementById("sb-input").value.trim();
+  if (!artifact_value) return showToast("Enter a URL or SHA-256 hash", true);
+
+  if (sbPoller) { clearInterval(sbPoller); sbPoller = null; }
+  setSandboxBadge(forceRetry ? "⏳ Force Re-Scanning..." : "⏳ Checking 6h Cache...", "active");
+
+  try {
+    const d = await safeJsonFetch("/api/sandbox/submit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ticket_number, artifact_type, artifact_value, force_retry: forceRetry }),
+    });
+
+    if (d.cached) {
+      setSandboxBadge(`Cached (${d.age_hours}h ago)`, "cached");
+    } else if (d.state === "IN_PROGRESS") {
+      setSandboxBadge("⏳ Queued / Streaming...", "active");
+    } else {
+      setSandboxBadge(d.state, d.state === "SUCCESS" ? "success" : "idle");
     }
 
+    renderSandboxDashboard(d);
+    await loadSandboxHistory();
+
+    if (d.state === "IN_PROGRESS" && d.job_id) {
+      startSandboxPoller(d.job_id);
+    }
+    if (d.cached) showToast(`Loaded cached scan (${d.age_hours}h old) + RAG brief`);
+    else showToast(`Sandbox state: ${d.state}`);
+  } catch (e) {
+    setSandboxBadge("Error", "error");
+    showToast(e.message, true);
+  }
+}
+
+async function loadSandboxHistory() {
+  try {
+    const d = await safeJsonFetch("/api/sandbox/jobs?limit=30");
+    const jobs = d.jobs || [];
+
+    // 1. Update Recent Searches strip right below the search bar
+    const recentEl = document.getElementById("sb-recent-list");
+    const recentCountEl = document.getElementById("sb-recent-count");
+    if (recentCountEl) recentCountEl.textContent = `${jobs.length} saved`;
+    if (recentEl) {
+      recentEl.innerHTML = jobs.slice(0, 8).map(j => {
+        const val = j.artifact_value || "";
+        const valEsc = escapeHtml(val);
+        const valJs = valEsc.replace(/'/g, "");
+        const vLower = (j.verdict || j.state || "").toLowerCase();
+        const dotColor = vLower.includes("malicious")
+          ? "bg-rose-400"
+          : vLower.includes("suspicious")
+            ? "bg-amber-400"
+            : vLower.includes("progress") || vLower.includes("partial")
+              ? "bg-cyan-400 animate-pulse"
+              : "bg-emerald-400";
+        const rUrl = j.report_url || (j.sha256 ? `https://hybrid-analysis.com/sample/${j.sha256}` : "");
+
+        return `<div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#070b14] border border-slate-800 hover:border-cyan-500/50 transition">
+          <span class="w-1.5 h-1.5 rounded-full shrink-0 ${dotColor}"></span>
+          <button type="button" onclick="inspectSavedSandbox('${escapeHtml(j.artifact_type || "url")}', '${valJs}', false, '${escapeHtml(j.job_id || "")}', '${escapeHtml(j.state || "")}')"
+            class="text-slate-200 hover:text-cyan-300 max-w-[200px] truncate" title="Load ${valEsc}">
+            ${valEsc}
+          </button>
+          ${rUrl ? `<a href="${escapeHtml(rUrl)}" target="_blank" rel="noopener noreferrer" class="text-cyan-400 hover:text-cyan-200 pl-1 border-l border-slate-700" title="Open on Hybrid Analysis">↗</a>` : ""}
+        </div>`;
+      }).join("") || `<span class="text-slate-500">No recent scans yet.</span>`;
+    }
+
+    // 2. Update full Saved Sandbox Detonations table below
+    const countEl = document.getElementById("sb-history-count");
+    if (countEl) countEl.textContent = `${jobs.length} records`;
+    const tableEl = document.getElementById("sb-jobs");
+    if (tableEl) {
+      tableEl.innerHTML = `<table class="w-full text-left text-xs border-collapse">
+        <thead class="bg-[#070b14] text-slate-400 font-mono text-[10px] uppercase border-b border-slate-800">
+          <tr><th class="p-2.5">Ticket</th><th class="p-2.5">Artifact</th><th class="p-2.5">Verdict</th><th class="p-2.5">Score</th><th class="p-2.5">Last Updated (UTC)</th><th class="p-2.5">Actions</th></tr>
+        </thead>
+        <tbody class="divide-y divide-slate-800/60 font-mono text-[11px]">
+          ${jobs.map(j => {
+            const valEsc = escapeHtml(j.artifact_value || "");
+            const valJs = valEsc.replace(/'/g, "");
+            const rUrl = j.report_url || (j.sha256 ? `https://hybrid-analysis.com/sample/${j.sha256}` : "");
+            return `<tr class="hover:bg-slate-800/40">
+              <td class="p-2.5 text-cyan-300">${escapeHtml(j.ticket_number)}</td>
+              <td class="p-2.5 max-w-[240px] truncate" title="${valEsc}">${valEsc}</td>
+              <td class="p-2.5">${escapeHtml(j.verdict || j.state)}</td>
+              <td class="p-2.5">${j.threat_score ?? "-"}</td>
+              <td class="p-2.5 text-slate-400">${escapeHtml(j.updated_at || j.created_at)}</td>
+              <td class="p-2.5 flex items-center gap-2">
+                <button type="button" onclick="inspectSavedSandbox('${escapeHtml(j.artifact_type)}', '${valJs}', false, '${escapeHtml(j.job_id || "")}', '${escapeHtml(j.state || "")}')" class="px-2 py-0.5 rounded bg-cyan-950 border border-cyan-500/40 text-cyan-300 text-[10px]">Inspect / RAG</button>
+                <button type="button" onclick="inspectSavedSandbox('${escapeHtml(j.artifact_type)}', '${valJs}', true)" class="px-2 py-0.5 rounded bg-amber-950 border border-amber-500/40 text-amber-300 text-[10px]">↻ Retry</button>
+                ${rUrl ? `<a href="${escapeHtml(rUrl)}" target="_blank" rel="noopener noreferrer" class="text-emerald-300 underline text-[10px]">Hybrid Analysis ↗</a>` : ""}
+              </td>
+            </tr>`;
+          }).join("") || `<tr><td colspan="6" class="p-4 text-center text-slate-500">No sandbox jobs recorded yet.</td></tr>`}
+        </tbody>
+      </table>`;
+    }
+  } catch (e) {
+    console.warn("Sandbox history error:", e);
+  }
+}
+
+function inspectSavedSandbox(type, val, forceRetry, jobId = "", state = "") {
+  document.getElementById("sb-type").value = type || "url";
+  document.getElementById("sb-input").value = val;
+  if (!forceRetry && state === "IN_PROGRESS" && jobId) {
+    startSandboxPoller(jobId);
+    return;
+  }
+  submitSandbox(forceRetry);
+}
     // Boot
     loadAnalysts().then(() => loadOverview());
     
