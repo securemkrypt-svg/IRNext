@@ -411,7 +411,7 @@ async def get_dashboard_overview(
         (
             """
             SELECT incident_id, ticket_number, title, severity, current_stage,
-                   ai_verdict, mitre_tacticscreated_utc, resolved_utc
+                   ai_verdict, mitre_tactics,created_utc, resolved_utc
             FROM ir_lifecycle
             WHERE (created_utc >= ? AND created_utc <= ?) OR created_utc IS NULL
             """,
@@ -459,7 +459,7 @@ async def get_dashboard_overview(
         except Exception:
             pass
 
-        for r in sb_rows:
+    for r in sb_rows:
             try:
                 for tag in json.loads(r.get("mitre_tags") or "[]"):
                     t = str(tag).strip()
@@ -468,7 +468,7 @@ async def get_dashboard_overview(
             except Exception:
                 pass
 
-            top_mitre = sorted(
+    top_mitre = sorted(
                 [{"tactic": k, "count": v} for k, v in mitre_counts.items()],
                 key=lambda x: x["count"],
                 reverse=True,
