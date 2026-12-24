@@ -316,7 +316,6 @@ class KqlQueryRequest(BaseModel):
 
 class SandboxSubmitRequest(BaseModel):
     incident_id: Optional[str] = None
-    ticket_number: str = Field(..., min_length=2, max_length=64)
     artifact_type: Literal["url", "hash"]
     artifact_value: str = Field(..., min_length=4, max_length=2048)
     environment_id: int = Field(default=160)
@@ -1268,10 +1267,7 @@ async def submit_artifact_sandbox(payload: SandboxSubmitRequest):
         raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Sandbox error: {type(exc).__name__}: {str(exc)}")
-    
-    await ensure_db()
-    rows = await turso_exec("SELECT * FROM sandbox_jobs WHERE ticket_number = ? ORDER BY id DESC", [ticket_number])
-    return {"jobs": rows}
+
 
 OSINT_FEEDS = [
     ("The Hacker News", "https://feeds.feedburner.com/TheHackersNews"),
@@ -1605,7 +1601,6 @@ async def export_explorer_data(
 async def serve_local_index():
     return FileResponse("public/index.html")
 
-async def submit_artifact_sandbox(payload: SandboxSubmitRequest):
     try:
         await ensure_db()
         now_iso = datetime.now(timezone.utc).isoformat()
