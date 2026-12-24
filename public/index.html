@@ -509,6 +509,16 @@
         </div>
         <div id="sb-jobs" class="space-y-2 text-xs font-mono text-slate-400">Submit a URL or hash above to view results.</div>
       </div>
+            <!-- Recent Searches Strip (Loaded from Turso sandbox_jobs) -->
+      <div class="pt-3 border-t border-slate-800/70 space-y-1.5">
+        <div class="flex items-center justify-between text-[10px] font-mono uppercase text-slate-400">
+          <span>Recent Searches</span>
+          <span id="sb-recent-count" class="text-slate-500">0 saved</span>
+        </div>
+        <div id="sb-recent-list" class="flex flex-wrap gap-2 text-[11px] font-mono">
+          <span class="text-slate-500">No recent scans yet.</span>
+        </div>
+      </div>
     </main>
 
 <!-- 06 · THREAT INTEL: OSINT & ATTACK NEWS -->
@@ -1423,6 +1433,69 @@ async function runExplorerQuery() {
   }
 }
 
+
+async function loadSandboxHistory() {
+  try {
+    const d = await safeJsonFetch("/api/sandbox/jobs?limit=30");
+    const jobs = d.jobs || [];
+
+    // 1. Update Recent Searches strip right below the search bar (top 8)
+    const recentEl = document.getElementById("sb-recent-list");
+    const recentCountEl = document.getElementById("sb-recent-count");
+    if (recentCountEl) recentCountEl.textContent = `${jobs.length} saved`;
+    if (recentEl) {
+      recentEl.innerHTML = jobs.slice(0, 8).map(j => {
+        const val = j.artifact_value || "";
+        const valEsc = escapeHtml(val);
+        const valJs = valEsc.replace(/'/g, "");
+        const vLower = (j.verdict || j.state || "").toLowerCase();
+        const dotColor = vLower.includes("malicious")
+          ? "bg-rose-400"
+          : vLower.includes("suspicious")
+            ? "bg-amber-400"
+            : vLower.includes("progress")
+              ? "bg-cyan-400 animate-pulse"
+              : "bg-emerald-400";
+        const rUrl = j.report_url || (j.sha256 ? `https://hybrid-analysis.com/sample/${j.sha256}` : "");
+
+        return `<div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#070b14] border border-slate-800 hover:border-cyan-500/50 transition">
+          <span class="w-1.5 h-1.5 rounded-full shrink-0 ${dotColor}"></span>
+          <button type="button" onclick="inspectSavedSandbox('${escapeHtml(j.artifact_type || "url")}', '${valJs}', false)"
+            class="text-slate-200 hover:text-cyan-300 max-w-[200px] truncate" title="Load ${valEsc}">
+            ${valEsc}
+          </button>
+          ${rUrl ? `<a href="${escapeHtml(rUrl)}" target="_blank" rel="noopener noreferrer" class="text-cyan-400 hover:text-cyan-200 pl-1 border-l border-slate-700" title="Open on Hybrid Analysis">↗</a>` : ""}
+        </div>`;
+      }).join("") || `<span class="text-slate-500">No recent scans yet.</span>`;
+    }
+
+    // 2. Update full Saved Sandbox Detonations table below
+    document.getElementById("sb-history-count").textContent = `${jobs.length} records`;
+    document.getElementById("sb-jobs").innerHTML = `<table class="w-full text-left text-xs border-collapse">
+      <thead class="bg-[#070b14] text-slate-400 font-mono text-[10px] uppercase border-b border-slate-800">
+        <tr><th class="p-2.5">Ticket</th><th class="p-2.5">Artifact</th><th class="p-2.5">Verdict</th><th class="p-2.5">Score</th><th class="p-2.5">Last Updated (UTC)</th><th class="p-2.5">Actions</th></tr>
+      </thead>
+      <tbody class="divide-y divide-slate-800/60 font-mono text-[11px]">
+        ${jobs.map(j => {
+          const valEsc = escapeHtml(j.artifact_value || "");
+          const rUrl = j.report_url || (j.sha256 ? `https://hybrid-analysis.com/sample/${j.sha256}` : "");
+          return `<tr class="hover:bg-slate-800/40">
+            <td class="p-2.5 text-cyan-300">${escapeHtml(j.ticket_number)}</td>
+            <td class="p-2.5 max-w-[240px] truncate" title="${valEsc}">${valEsc}</td>
+            <td class="p-2.5">${escapeHtml(j.verdict || j.state)}</td>
+            <td class="p-2.5">${j.threat_score ?? "-"}</td>
+            <td class="p-2.5 text-slate-400">${escapeHtml(j.updated_at || j.created_at)}</td>
+            <td class="p-2.5 flex items-center gap-2">
+              <button type="button" onclick="inspectSavedSandbox('${escapeHtml(j.artifact_type)}', '${valEsc.replace(/'/g, "")}', false)" class="px-2 py-0.5 rounded bg-cyan-950 border border-cyan-500/40 text-cyan-300 text-[10px]">Inspect / RAG</button>
+              <button type="button" onclick="inspectSavedSandbox('${escapeHtml(j.artifact_type)}', '${valEsc.replace(/'/g, "")}', true)" class="px-2 py-0.5 rounded bg-amber-950 border border-amber-500/40 text-amber-300 text-[10px]">↻ Retry</button>
+              ${rUrl ? `<a href="${escapeHtml(rUrl)}" target="_blank" rel="noopener noreferrer" class="text-emerald-300 underline text-[10px]">Hybrid Analysis ↗</a>` : ""}
+            </td>
+          </tr>`;
+        }).join("") || `<tr><td colspan="6" class="p-4 text-center text-slate-500">No sandbox jobs recorded yet.</td></tr>`}
+      </tbody>
+    </table>`;
+  } catch (e) { console.warn(e); }
+}
 
 function renderExplorerDashboard(rows) {
   document.getElementById("ex-kpi-total").textContent = rows.length;
