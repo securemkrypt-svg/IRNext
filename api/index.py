@@ -818,6 +818,11 @@ async def ask_ai_rag(body: AskRagRequest):
     )
     return {"answer": resp.text or "No response generated.", "total_tracked": total, "by_severity": sev_rows}
 
+@app.get("/api/hunts")
+async def list_saved_hunts():
+    await ensure_db()
+    return await turso_exec("SELECT * FROM saved_hunts ORDER BY created_at DESC")
+
 @app.post("/api/hunts")
 async def create_saved_hunt(body: SavedHuntRequest):
     await ensure_db()
@@ -826,7 +831,6 @@ async def create_saved_hunt(body: SavedHuntRequest):
     if not name or not query_text:
         raise HTTPException(status_code=400, detail="Hunt name and KQL query are required.")
 
-    # Prevent duplicate hunt name OR exact duplicate query
     existing = await turso_exec(
         """SELECT id, name FROM saved_hunts
            WHERE lower(name) = lower(?) OR trim(query_text) = trim(?)
@@ -849,16 +853,6 @@ async def create_saved_hunt(body: SavedHuntRequest):
         [hid, name, body.description.strip(), body.dialect, query_text, json.dumps(body.mitre_tags), body.created_by, now_iso],
     )
     return {"id": hid, "name": name, "status": "saved"}
-
-@app.post("/api/hunts")
-async def create_saved_hunt(body: SavedHuntRequest):
-    await ensure_db()
-    hid = f"hunt-{str(uuid.uuid4())[:8]}"
-    await turso_exec(
-        "INSERT INTO saved_hunts (id, name, description, dialect, query_text, mitre_tags, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        [hid, body.name.strip(), body.description.strip(), body.dialect, body.query_text.strip(), json.dumps(body.mitre_tags), body.created_by, datetime.now(timezone.utc).isoformat()],
-    )
-    return {"id": hid, "status": "saved"}
 
 @app.delete("/api/hunts/{hunt_id}")
 async def delete_saved_hunt(hunt_id: str):
@@ -1640,56 +1634,3 @@ async def export_explorer_data(
 @app.get("/", include_in_schema=False)
 async def serve_local_index():
     return FileResponse("public/index.html")
-
-    try:
-        await ensure_db()
-        now_iso = datetime.now(timezone.utc).isoformat()
-        val = payload.artifact_value.strip()
-        inc_id = await _resolve_incident_id(payload.ticket_number, payload.incident_id)
-
-        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-            if payload.artifact_type == "hash":
-                resp = await client.post(f"{HA_BASE_URL}/search/hash", headers=_ha_headers(), data={"hash": val})
-                if resp.status_code != 200:
-                    raise HTTPException(status_code=502, detail=f"HA Hash ({resp.status_code}): {resp.text[:250]}")
-                results = resp.json()
-                if not isinstance(results, list) or not results:
-                    return {"state": "NOT_FOUND", "message": "Hash not found in Hybrid Analysis"}
-                top = results[0]
-                sha256, verdict, score = str(top.get("sha256") or val), str(top.get("verdict") or "unknown"), top.get("threat_score")
-                report_url = f"https://hybrid-analysis.com/sample/{sha256}"
-                await turso_exec(
-                    "INSERT INTO sandbox_jobs (incident_id, ticket_number, artifact_type, artifact_value, environment_id, job_id, sha256, state, verdict, threat_score, vx_family, mitre_tags, report_url, created_at, updated_at) VALUES (?, ?, 'hash', ?, ?, ?, ?, 'SUCCESS', ?, ?, ?, '[]', ?, ?, ?)",
-                    [inc_id, payload.ticket_number, val, payload.environment_id, str(top.get("job_id") or ""), sha256, verdict, score, str(top.get("vx_family") or ""), report_url, now_iso, now_iso],
-                )
-                return {"state": "SUCCESS", "verdict": verdict, "threat_score": score, "report_url": report_url}
-
-            if not val.lower().startswith(("http://", "https://")):
-                val = f"https://{val}"
-
-            qs_resp = await client.post(
-                f"{HA_BASE_URL}/quick-scan/url",
-                headers=_ha_headers(),
-                data={"scan_type": "all", "url": val, "comment": f"IRNext Case {payload.ticket_number}"},
-            )
-            if qs_resp.status_code not in (200, 201):
-                raise HTTPException(status_code=502, detail=f"HA QuickScan ({qs_resp.status_code}): {qs_resp.text[:300]}")
-            qs_data = qs_resp.json()
-            scan_id, sha256, finished = str(qs_data.get("id") or ""), str(qs_data.get("sha256") or ""), bool(qs_data.get("finished", False))
-            scanners = qs_data.get("scanners") or []
-            mal = sum(1 for s in scanners if isinstance(s, dict) and (s.get("status") or "").lower() == "malicious")
-            susp = sum(1 for s in scanners if isinstance(s, dict) and (s.get("status") or "").lower() == "suspicious")
-            score = min(100, mal * 35 + susp * 15)
-            verdict = "malicious" if mal > 0 else ("suspicious" if susp > 0 else "no specific threat")
-            report_url = f"[https://hybrid-analysis.com/sample/](https://hybrid-analysis.com/sample/){sha256}" if sha256 else ""
-            job_state = "SUCCESS" if finished else "IN_PROGRESS"
-
-            await turso_exec(
-                "INSERT INTO sandbox_jobs (incident_id, ticket_number, artifact_type, artifact_value, environment_id, job_id, sha256, state, verdict, threat_score, vx_family, mitre_tags, report_url, created_at, updated_at) VALUES (?, ?, 'url', ?, ?, ?, ?, ?, ?, ?, 'QuickScan', '[]', ?, ?, ?)",
-                [inc_id, payload.ticket_number, val, payload.environment_id, f"qs:{scan_id}" if scan_id else "", sha256, job_state, verdict if finished else None, score if finished else None, report_url, now_iso, now_iso],
-            )
-            return {"state": job_state, "job_id": f"qs:{scan_id}" if scan_id else "", "verdict": verdict if finished else None, "threat_score": score if finished else None, "report_url": report_url}
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Sandbox error: {type(exc).__name__}: {str(exc)}")

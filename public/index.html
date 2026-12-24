@@ -420,7 +420,7 @@
       <div class="flex gap-2">
         <button type="button" onclick="runKqlEditor()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold">Run KQL</button>
         <input id="save-hunt-name" type="text" placeholder="Hunt Name..." class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs" />
-        <button type="button" onclick="saveCurrentHunt()" class="px-4 py-2 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold">Save Hunt</button>
+        <button type="button" onclick="saveCurrentHunt(this)" class="px-4 py-2 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold">Save Hunt</button>
       </div>
       <pre id="kql-results" class="bg-slate-900 border border-slate-800 rounded-xl p-4 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-80"></pre>
     </main>
@@ -1288,7 +1288,7 @@ async function loadSavedHunts() {
       } catch (e) { showToast(e.message, true); }
     }
 
-  async function saveCurrentHunt() {
+ async function saveCurrentHunt(btn) {
   const nameEl = document.getElementById("save-hunt-name");
   const editorEl = document.getElementById("kql-editor");
   const name = nameEl.value.trim();
@@ -1298,9 +1298,7 @@ async function loadSavedHunts() {
     return showToast("Provide both a Hunt Name and KQL query before saving.", true);
   }
 
-  const btn = event?.currentTarget;
   if (btn) { btn.disabled = true; btn.textContent = "Saving..."; }
-
   try {
     const res = await safeJsonFetch("/api/hunts", {
       method: "POST",
@@ -1632,7 +1630,8 @@ function inspectSavedSandbox(type, val, forceRetry, jobId = "", state = "") {
   submitSandbox(forceRetry);
 }
     // Boot
-    loadAnalysts().then(() => loadOverview());
+    loadAnalysts().then(() => switchView("det-map"));
+
     
 async function copyIntelUrl(btn) {
   const url = btn.getAttribute("data-url") || "";
