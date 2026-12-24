@@ -2058,11 +2058,35 @@ function renderExplorerTableBody(rows) {
 
   tbody.innerHTML = rows.map(r => `
     <tr class="hover:bg-slate-800/40">
-      ${explorerColsCache.map(c => {
+     ${explorerColsCache.map(c => {
         const val = r[c] === null || r[c] === undefined ? "" : String(r[c]);
+        if (c === "ticket_number" && val.startsWith("INC-")) {
+          const safeTicket = escapeHtml(val);
+          return `<td class="px-3 py-2 whitespace-nowrap">
+            <button type="button" onclick="openIncidentByTicket('${safeTicket}')"
+              class="text-cyan-400 hover:text-cyan-200 hover:underline font-semibold" title="Open ${safeTicket} in Investigate Alerts">
+              ${safeTicket} ↗
+            </button>
+          </td>`;
+        }
         return `<td class="px-3 py-2 max-w-[260px] truncate" title="${escapeHtml(val)}">${escapeHtml(val)}</td>`;
       }).join("")}
     </tr>`).join("");
+}
+
+async function openIncidentByTicket(ticketNum) {
+  if (!ticketNum) return;
+  switchView("work");
+  if (!incidentsCache.length) {
+    await loadIncidents();
+  }
+  const match = incidentsCache.find(i => (i.ticket_number || "").toUpperCase() === String(ticketNum).toUpperCase());
+  if (match) {
+    selectIncident(match.incident_id);
+    showToast(`Opened ${ticketNum}`);
+  } else {
+    showToast(`${ticketNum} not in the latest 30 Sentinel incidents.`, true);
+  }
 }
 
 function applyExplorerColumnFilters() {
