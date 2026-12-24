@@ -1329,60 +1329,6 @@ function getExplorerParams() {
   });
 }
 
-async function loadExplorerTables() {
-  try {
-    if (!analystsCache.length) await loadAnalysts();
-    const assigneeSel = document.getElementById("ex-assignee");
-    if (assigneeSel) {
-      const cur = assigneeSel.value || "ALL";
-      assigneeSel.innerHTML = `<option value="ALL">All</option>` +
-        analystsCache.map(a => `<option value="${escapeHtml(a.name)}" ${a.name === cur ? "selected" : ""}>${escapeHtml(a.name)}</option>`).join("");
-    }
-
-    const d = await safeJsonFetch("/api/explorer/tables");
-    const tables = d.tables || [];
-
-    const sel = document.getElementById("ex-table-select");
-    if (sel) {
-      sel.innerHTML = tables.map(t =>
-        `<option value="${t.id}" ${t.id === explorerTable ? "selected" : ""}>${escapeHtml(t.label)} (${t.row_count})</option>`
-      ).join("");
-    }
-
-    document.getElementById("ex-table-pills").innerHTML = tables.map(t => {
-      const active = t.id === explorerTable;
-      return `<button type="button" onclick="selectExplorerTable('${t.id}')"
-        class="px-2.5 py-1 rounded-lg border text-[11px] font-mono transition ${active ? "bg-cyan-950/70 border-cyan-400/70 text-cyan-200" : "bg-[#0b1221] border-slate-800 text-slate-400 hover:border-slate-600"}">
-        ${escapeHtml(t.label)} <span class="ml-1 px-1.5 py-0.5 rounded bg-slate-900 text-slate-300">${t.row_count}</span>
-      </button>`;
-    }).join("");
-    function toggleExplorerIncidentPanels() {
-        const isIncidents = explorerTable === "incidents_joined";
-        document.getElementById("ex-filter-bar")?.classList.toggle("hidden", !isIncidents);
-        document.getElementById("ex-dashboard-strip")?.classList.toggle("hidden", !isIncidents);
-      } 
-     toggleExplorerIncidentPanels(); 
-    await runExplorerQuery();
-  } catch (e) { showToast(e.message, true); }
-}
-
-function selectExplorerTable(tid) {
-  explorerTable = tid;
-  document.getElementById("ex-active-table").textContent = tid;
-  toggleExplorerIncidentPanels();
-  loadExplorerTables();
-}
-
-function resetExplorerFilters() {
-  document.getElementById("ex-q").value = "";
-  document.getElementById("ex-severity").value = "ALL";
-  document.getElementById("ex-stage").value = "ALL";
-  document.getElementById("ex-assignee").value = "ALL";
-  document.getElementById("ex-verdict").value = "ALL";
-  document.getElementById("ex-from").value = "";
-  document.getElementById("ex-to").value = "";
-  runExplorerQuery();
-}
 
 function renderExplorerDashboard(rows) {
   document.getElementById("ex-kpi-total").textContent = rows.length;
@@ -1429,38 +1375,6 @@ function renderExplorerDashboard(rows) {
   draw("ex-chart-verdict", "doughnut", countBy("ai_verdict"), ["#f43f5e", "#f59e0b", "#10b981", "#38bdf8", "#475569"]);
 }
 
-async function runExplorerQuery() {
-  const thead = document.getElementById("ex-thead");
-  const tbody = document.getElementById("ex-tbody");
-  const countEl = document.getElementById("ex-row-count");
-  tbody.innerHTML = `<tr><td class="p-4 text-slate-400">Loading Turso rows...</td></tr>`;
-  try {
-    const d = await safeJsonFetch(`/api/explorer/query?${getExplorerParams().toString()}`);
-    const rows = d.rows || [];
-    countEl.textContent = d.total || 0;
-    renderExplorerDashboard(rows);
-
-    const cols = d.columns || [];
-    if (explorerTable === "incidents_joined") {
-      renderExplorerDashboard(rows);
-    }
-    if (!cols.length || !rows.length) {
-      thead.innerHTML = "";
-      tbody.innerHTML = `<tr><td class="p-6 text-center text-slate-500">No rows match your filter.</td></tr>`;
-      return;
-    }
-    thead.innerHTML = `<tr>${cols.map(c => `<th class="px-3 py-2.5 whitespace-nowrap">${escapeHtml(c)}</th>`).join("")}</tr>`;
-    tbody.innerHTML = rows.map(r => `
-      <tr class="hover:bg-slate-800/40">
-        ${cols.map(c => {
-          const val = r[c] === null || r[c] === undefined ? "" : String(r[c]);
-          return `<td class="px-3 py-2 max-w-[260px] truncate" title="${escapeHtml(val)}">${escapeHtml(val)}</td>`;
-        }).join("")}
-      </tr>`).join("");
-  } catch (e) {
-    tbody.innerHTML = `<tr><td class="p-4 text-rose-400">${escapeHtml(e.message)}</td></tr>`;
-  }
-}
 
 function exportExplorer(fmt) {
   const p = getExplorerParams();
