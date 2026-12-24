@@ -320,6 +320,8 @@ class SandboxSubmitRequest(BaseModel):
     artifact_type: Literal["url", "hash"]
     artifact_value: str = Field(..., min_length=4, max_length=2048)
     environment_id: int = Field(default=160)
+    force_retry: bool = Field(default=False)
+    ticket_number: str = Field(default="MANUAL", min_length=1, max_length=64)
 
 class AskRagRequest(BaseModel):
     question: str
@@ -998,15 +1000,20 @@ async def get_sentinel_alert_rules():
         return {"rules": [], "permission_warning": str(exc)}
 
 # --- 12. Hybrid Analysis v2 Sandbox ---
+# --- 12. Hybrid Analysis v2 Sandbox (6-Hour Turso Cache + RAG Intelligence) ---
 def _ha_headers() -> dict:
     if not HA_API_KEY:
         raise HTTPException(status_code=500, detail="HYBRID_ANALYSIS_API_KEY missing")
-    return {"api-key": HA_API_KEY, "user-agent": "IRNext-SOC-Sandbox/1.0", "accept": "application/json"}
+    return {
+        "api-key": HA_API_KEY,
+        "user-agent": "Falcon Sandbox",
+        "accept": "application/json",
+    }
 
 async def _resolve_incident_id(ticket_number: str, explicit_incident_id: Optional[str] = None) -> Optional[str]:
     if explicit_incident_id:
         return explicit_incident_id
-    if not ticket_number:
+    if not ticket_number or ticket_number == "MANUAL":
         return None
     rows = await turso_exec(
         "SELECT incident_id FROM ir_lifecycle WHERE ticket_number = ? LIMIT 1",
@@ -1014,8 +1021,254 @@ async def _resolve_incident_id(ticket_number: str, explicit_incident_id: Optiona
     )
     return rows[0]["incident_id"] if rows else None
 
+async def _generate_sandbox_rag_brief(artifact: str, job_row: dict, related_incidents: list[dict]) -> str:
+    if not gemini_client:
+        return (
+            f"Cached Hybrid Analysis result for {artifact}: Verdict={job_row.get('verdict')}, "
+            f"Score={job_row.get('threat_score')}/100, Family={job_row.get('vx_family') or 'N/A'}. "
+            f"Seen in {len(related_incidents)} local incident(s)."
+        )
+    prompt = (
+        f"You are a SOC Threat Intel Analyst. Provide a concise 3-bullet RAG intelligence summary "
+        f"for artifact '{artifact}' using ONLY this verified Turso telemetry:\n"
+        f"- Sandbox Verdict: {job_row.get('verdict')} (Threat Score: {job_row.get('threat_score')}/100)\n"
+        f"- Malware/Scanner Family: {job_row.get('vx_family') or 'None'}\n"
+        f"- MITRE ATT&CK Tags: {job_row.get('mitre_tags') or '[]'}\n"
+        f"- Last Detonated (UTC): {job_row.get('updated_at')}\n"
+        f"- Correlated Sentinel Incidents in DB: {related_incidents or 'None'}\n"
+        f"Keep it crisp, actionable, and under 90 words."
+    )
+    try:
+        resp = await asyncio.wait_for(
+            asyncio.to_thread(
+                gemini_client.models.generate_content,
+                model="gemini-3.5-flash-lite",
+                contents=prompt,
+                config=types.GenerateContentConfig(temperature=0.1, max_output_tokens=220),
+            ),
+            timeout=10.0,
+        )
+        return (resp.text or "").strip()
+    except Exception:
+        return (
+            f"Cached Sandbox Verdict: {str(job_row.get('verdict')).upper()} "
+            f"(Score: {job_row.get('threat_score')}/100) • Correlated Incidents: {len(related_incidents)}."
+        )
+
+@app.get("/api/sandbox/jobs")
+async def list_all_sandbox_jobs(limit: int = 25):
+    await ensure_db()
+    rows = await turso_exec(
+        "SELECT * FROM sandbox_jobs ORDER BY updated_at DESC LIMIT ?",
+        [max(1, min(limit, 100))],
+    )
+    return {"jobs": rows}
+
 @app.get("/api/sandbox/ticket/{ticket_number}")
 async def list_ticket_sandbox_jobs(ticket_number: str):
+    await ensure_db()
+    rows = await turso_exec(
+        "SELECT * FROM sandbox_jobs WHERE ticket_number = ? ORDER BY id DESC",
+        [ticket_number],
+    )
+    return {"jobs": rows}
+
+@app.get("/api/sandbox/status/{job_id}")
+async def check_sandbox_job_status(job_id: str):
+    await ensure_db()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    clean_id = job_id.replace("qs:", "").strip()
+    async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+        resp = await client.get(f"{HA_BASE_URL}/quick-scan/{clean_id}", headers=_ha_headers())
+        if resp.status_code != 200:
+            raise HTTPException(status_code=502, detail=f"HA Status ({resp.status_code}): {resp.text[:250]}")
+        qs_data = resp.json()
+        finished = bool(qs_data.get("finished", False))
+        sha256 = str(qs_data.get("sha256") or "")
+        scanners = qs_data.get("scanners") or []
+        mal = sum(1 for s in scanners if isinstance(s, dict) and (s.get("status") or "").lower() == "malicious")
+        susp = sum(1 for s in scanners if isinstance(s, dict) and (s.get("status") or "").lower() == "suspicious")
+        score = min(100, mal * 35 + susp * 15)
+        verdict = "malicious" if mal > 0 else ("suspicious" if susp > 0 else "no specific threat")
+        report_url = f"https://hybrid-analysis.com/sample/{sha256}" if sha256 else ""
+        state = "SUCCESS" if finished else "IN_PROGRESS"
+
+        if finished:
+            await turso_exec(
+                """UPDATE sandbox_jobs
+                   SET state = 'SUCCESS', sha256 = COALESCE(NULLIF(?, ''), sha256),
+                       verdict = ?, threat_score = ?, report_url = COALESCE(NULLIF(?, ''), report_url),
+                       updated_at = ?
+                   WHERE job_id = ?""",
+                [sha256, verdict, score, report_url, now_iso, job_id],
+            )
+        rows = await turso_exec("SELECT * FROM sandbox_jobs WHERE job_id = ? ORDER BY id DESC LIMIT 1", [job_id])
+        job = rows[0] if rows else {}
+        return {
+            "state": state,
+            "job": job,
+            "scanners": scanners,
+            "report_url": report_url or job.get("report_url", ""),
+        }
+
+@app.post("/api/sandbox/submit")
+async def submit_artifact_sandbox(payload: SandboxSubmitRequest):
+    try:
+        await ensure_db()
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        raw_val = payload.artifact_value.strip()
+        norm_val = raw_val
+        if payload.artifact_type == "url" and not norm_val.lower().startswith(("http://", "https://")):
+            norm_val = f"https://{norm_val}"
+
+        # 1. Check Turso DB for an existing completed scan
+        existing_rows = await turso_exec(
+            """SELECT * FROM sandbox_jobs
+               WHERE (artifact_value = ? OR artifact_value = ? OR sha256 = ?)
+                 AND state = 'SUCCESS'
+               ORDER BY updated_at DESC LIMIT 1""",
+            [norm_val, raw_val, raw_val.lower()],
+        )
+
+        if existing_rows:
+            cached = existing_rows[0]
+            updated_str = cached.get("updated_at") or cached.get("created_at")
+            age_hours = 999.0
+            if updated_str:
+                try:
+                    prev_dt = datetime.fromisoformat(updated_str.replace("Z", "+00:00"))
+                    if prev_dt.tzinfo is None:
+                        prev_dt = prev_dt.replace(tzinfo=timezone.utc)
+                    age_hours = (now_dt - prev_dt).total_seconds() / 3600.0
+                except Exception:
+                    age_hours = 999.0
+
+            # If < 6 hours old and force_retry is False -> return Turso Cache + RAG brief
+            if age_hours < 6.0 and not payload.force_retry:
+                rel_incidents = await turso_exec(
+                    """SELECT DISTINCT ir.ticket_number, ir.title, ir.severity, ir.current_stage, ir.ai_verdict
+                       FROM incident_entities ie
+                       JOIN ir_lifecycle ir ON ie.incident_id = ir.incident_id
+                       WHERE ie.value LIKE ? LIMIT 10""",
+                    [f"%{raw_val}%"],
+                )
+                rag_brief = await _generate_sandbox_rag_brief(norm_val, cached, rel_incidents)
+                return {
+                    "state": "CACHED_FRESH",
+                    "cached": True,
+                    "age_hours": round(age_hours, 2),
+                    "next_auto_retry_mins": max(1, int((6.0 - age_hours) * 60)),
+                    "job": cached,
+                    "verdict": cached.get("verdict"),
+                    "threat_score": cached.get("threat_score"),
+                    "sha256": cached.get("sha256"),
+                    "vx_family": cached.get("vx_family"),
+                    "report_url": cached.get("report_url"),
+                    "rag_summary": rag_brief,
+                    "related_incidents": rel_incidents,
+                }
+
+        # 2. No cache, > 6 hours old, or force_retry=True -> Query Hybrid Analysis v2
+        inc_id = await _resolve_incident_id(payload.ticket_number, payload.incident_id)
+        ticket_num = payload.ticket_number.strip() or "MANUAL"
+
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+            if payload.artifact_type == "hash":
+                resp = await client.post(f"{HA_BASE_URL}/search/hash", headers=_ha_headers(), data={"hash": raw_val})
+                if resp.status_code != 200:
+                    raise HTTPException(status_code=502, detail=f"HA Hash ({resp.status_code}): {resp.text[:250]}")
+                results = resp.json()
+                if not isinstance(results, list) or not results:
+                    return {"state": "NOT_FOUND", "message": "Hash not indexed in Hybrid Analysis v2."}
+                top = results[0]
+                sha256 = str(top.get("sha256") or raw_val).lower()
+                verdict = str(top.get("verdict") or "unknown")
+                score = top.get("threat_score")
+                vx_family = str(top.get("vx_family") or "")
+                mitre_tags = json.dumps([m.get("attck_id") for m in (top.get("mitre_attcks") or []) if m.get("attck_id")])
+                report_url = f"https://hybrid-analysis.com/sample/{sha256}"
+
+                if existing_rows:
+                    await turso_exec(
+                        """UPDATE sandbox_jobs
+                           SET verdict = ?, threat_score = ?, vx_family = ?, mitre_tags = ?,
+                               report_url = ?, state = 'SUCCESS', updated_at = ?
+                           WHERE id = ?""",
+                        [verdict, score, vx_family, mitre_tags, report_url, now_iso, existing_rows[0]["id"]],
+                    )
+                else:
+                    await turso_exec(
+                        """INSERT INTO sandbox_jobs (incident_id, ticket_number, artifact_type, artifact_value, environment_id, job_id, sha256, state, verdict, threat_score, vx_family, mitre_tags, report_url, created_at, updated_at)
+                           VALUES (?, ?, 'hash', ?, ?, ?, ?, 'SUCCESS', ?, ?, ?, ?, ?, ?, ?)""",
+                        [inc_id, ticket_num, raw_val, payload.environment_id, str(top.get("job_id") or ""), sha256, verdict, score, vx_family, mitre_tags, report_url, now_iso, now_iso],
+                    )
+                saved = (await turso_exec("SELECT * FROM sandbox_jobs WHERE sha256 = ? ORDER BY updated_at DESC LIMIT 1", [sha256]))[0]
+                return {
+                    "state": "SUCCESS",
+                    "cached": False,
+                    "job": saved,
+                    "verdict": verdict,
+                    "threat_score": score,
+                    "sha256": sha256,
+                    "vx_family": vx_family,
+                    "report_url": report_url,
+                }
+
+            # URL QuickScan via Hybrid Analysis v2 (/quick-scan/url)
+            qs_resp = await client.post(
+                f"{HA_BASE_URL}/quick-scan/url",
+                headers=_ha_headers(),
+                data={"scan_type": "all", "url": norm_val, "comment": f"IRNext Case {ticket_num}"},
+            )
+            if qs_resp.status_code not in (200, 201):
+                raise HTTPException(status_code=502, detail=f"HA QuickScan ({qs_resp.status_code}): {qs_resp.text[:300]}")
+            qs_data = qs_resp.json()
+            scan_id = str(qs_data.get("id") or "")
+            sha256 = str(qs_data.get("sha256") or "").lower()
+            finished = bool(qs_data.get("finished", False))
+            scanners = qs_data.get("scanners") or []
+            mal = sum(1 for s in scanners if isinstance(s, dict) and (s.get("status") or "").lower() == "malicious")
+            susp = sum(1 for s in scanners if isinstance(s, dict) and (s.get("status") or "").lower() == "suspicious")
+            score = min(100, mal * 35 + susp * 15)
+            verdict = "malicious" if mal > 0 else ("suspicious" if susp > 0 else "no specific threat")
+            report_url = f"https://hybrid-analysis.com/sample/{sha256}" if sha256 else ""
+            job_state = "SUCCESS" if finished else "IN_PROGRESS"
+            job_id_str = f"qs:{scan_id}" if scan_id else ""
+
+            if existing_rows:
+                await turso_exec(
+                    """UPDATE sandbox_jobs
+                       SET job_id = ?, sha256 = COALESCE(NULLIF(?, ''), sha256),
+                           state = ?, verdict = ?, threat_score = ?,
+                           report_url = COALESCE(NULLIF(?, ''), report_url), updated_at = ?
+                       WHERE id = ?""",
+                    [job_id_str, sha256, job_state, verdict if finished else None, score if finished else None, report_url, now_iso, existing_rows[0]["id"]],
+                )
+            else:
+                await turso_exec(
+                    """INSERT INTO sandbox_jobs (incident_id, ticket_number, artifact_type, artifact_value, environment_id, job_id, sha256, state, verdict, threat_score, vx_family, mitre_tags, report_url, created_at, updated_at)
+                       VALUES (?, ?, 'url', ?, ?, ?, ?, ?, ?, ?, 'QuickScan', '[]', ?, ?, ?)""",
+                    [inc_id, ticket_num, norm_val, payload.environment_id, job_id_str, sha256, job_state, verdict if finished else None, score if finished else None, report_url, now_iso, now_iso],
+                )
+
+            saved_rows = await turso_exec("SELECT * FROM sandbox_jobs WHERE artifact_value = ? ORDER BY updated_at DESC LIMIT 1", [norm_val])
+            return {
+                "state": job_state,
+                "cached": False,
+                "job_id": job_id_str,
+                "job": saved_rows[0] if saved_rows else {},
+                "verdict": verdict if finished else None,
+                "threat_score": score if finished else None,
+                "sha256": sha256,
+                "scanners": scanners,
+                "report_url": report_url,
+            }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Sandbox error: {type(exc).__name__}: {str(exc)}")
+    
     await ensure_db()
     rows = await turso_exec("SELECT * FROM sandbox_jobs WHERE ticket_number = ? ORDER BY id DESC", [ticket_number])
     return {"jobs": rows}
@@ -1352,7 +1605,6 @@ async def export_explorer_data(
 async def serve_local_index():
     return FileResponse("public/index.html")
 
-@app.post("/api/sandbox/submit")
 async def submit_artifact_sandbox(payload: SandboxSubmitRequest):
     try:
         await ensure_db()
