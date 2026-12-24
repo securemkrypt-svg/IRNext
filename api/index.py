@@ -420,7 +420,9 @@ async def get_dashboard_overview(
 ):
     await ensure_db()
     now = datetime.now(timezone.utc)
-    if range == "24h":
+    if range == "all":
+        start_dt, end_dt = datetime(2020, 1, 1, tzinfo=timezone.utc), now
+    elif range == "24h":
         start_dt, end_dt = now - timedelta(hours=24), now
     elif range == "30d":
         start_dt, end_dt = now - timedelta(days=30), now
