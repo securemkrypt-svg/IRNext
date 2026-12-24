@@ -25,6 +25,37 @@
 </script>
 <style>
   /* Subtle moving cyber grid + scanline */
+  /* Seamless dark-mode scrollbars */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #1e293b #070b14;
+  }
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #070b14;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #1e293b;
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #334155;
+  }
+
+  /* Subtle SOC SIM cyber glow on overview/KPI cards */
+  .cyber-card {
+    background: rgba(11, 18, 33, 0.9);
+    border: 1px solid rgba(51, 65, 85, 0.65);
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+  .cyber-card:hover {
+    border-color: rgba(34, 211, 238, 0.45);
+    box-shadow: 0 0 18px rgba(34, 211, 238, 0.12);
+  }
+  
   .cyber-bg-grid {
     background-image:
       linear-gradient(rgba(34, 211, 238, 0.045) 1px, transparent 1px),

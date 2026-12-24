@@ -215,6 +215,7 @@ async def ensure_db():
         "ALTER TABLE ir_lifecycle ADD COLUMN embedding_json TEXT",
         "ALTER TABLE sandbox_jobs ADD COLUMN incident_id TEXT",
         "ALTER TABLE work_notes ADD COLUMN sync_error TEXT",
+        "ALTER TABLE ir_lifecycle ADD COLUMN mitre_tactics TEXT",
     ):
         try:
             await turso_exec(alter_sql)
@@ -410,7 +411,7 @@ async def get_dashboard_overview(
         (
             """
             SELECT incident_id, ticket_number, title, severity, current_stage,
-                   ai_verdict, created_utc, resolved_utc
+                   ai_verdict, mitre_tacticscreated_utc, resolved_utc
             FROM ir_lifecycle
             WHERE (created_utc >= ? AND created_utc <= ?) OR created_utc IS NULL
             """,
@@ -449,23 +450,29 @@ async def get_dashboard_overview(
             closed_status["Other"] += 1
 
     mitre_counts = {}
-    for r in sb_rows:
+    for r in rows:
         try:
-            for tag in json.loads(r.get("mitre_tags") or "[]"):
-                mitre_counts[tag] = mitre_counts.get(tag, 0) + 1
+            for tag in json.loads(r.get("mitre_tactics") or "[]"):
+                t = str(tag).strip()
+                if t:
+                    mitre_counts[t] = mitre_counts.get(t, 0) + 1
         except Exception:
             pass
-    for r in rows:
-        txt = (r.get("title") or "").lower()
-        for sig in APT_SIGNATURES:
-            if any(kw in txt for kw in sig["keywords"]):
-                for tac in sig["tactics"][:2]:
-                    mitre_counts[tac] = mitre_counts.get(tac, 0) + 1
-    top_mitre = sorted(
-        [{"tactic": k, "count": v} for k, v in mitre_counts.items()],
-        key=lambda x: x["count"],
-        reverse=True,
-    )[:8]
+
+        for r in sb_rows:
+            try:
+                for tag in json.loads(r.get("mitre_tags") or "[]"):
+                    t = str(tag).strip()
+                    if t:
+                        mitre_counts[t] = mitre_counts.get(t, 0) + 1
+            except Exception:
+                pass
+
+            top_mitre = sorted(
+                [{"tactic": k, "count": v} for k, v in mitre_counts.items()],
+                key=lambda x: x["count"],
+                reverse=True,
+            )[:8]
 
     return {
         "range": range,
@@ -775,8 +782,14 @@ async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
         f"\n\n**KQL Hunt Query:**\n```kql\n{structured_obj.kql_hunt_query}\n```"
     )
     await turso_batch([
-        ("UPDATE ticket_state SET ai_analysis = ?, updated_at = ? WHERE incident_id = ?", [analysis_text, datetime.now(timezone.utc).isoformat(), incident_id]),
-        ("UPDATE ir_lifecycle SET ai_verdict = ? WHERE incident_id = ?", [structured_obj.verdict, incident_id]),
+        (
+            "UPDATE ticket_state SET ai_analysis = ?, updated_at = ? WHERE incident_id = ?",
+            [analysis_text, datetime.now(timezone.utc).isoformat(), incident_id],
+        ),
+        (
+            "UPDATE ir_lifecycle SET ai_verdict = ?, mitre_tactics = ? WHERE incident_id = ?",
+            [structured_obj.verdict, json.dumps(structured_obj.mitre_tactics), incident_id],
+        ),
     ])
     return {"incident_id": incident_id, "ai_analysis": analysis_text, "structured_triage": structured_obj.model_dump()}
 
