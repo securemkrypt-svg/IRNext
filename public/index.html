@@ -1223,14 +1223,50 @@ async function promptStageTransition(incId, targetStage) {
       } catch (e) { showToast(e.message, true); }
     }
 
-    async function loadSavedHunts() {
-      const list = await safeJsonFetch("/api/hunts");
-      document.getElementById("saved-hunts-list").innerHTML = list.map(h => `
-        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex justify-between items-start gap-4">
-          <div class="min-w-0 flex-1"><div class="text-xs font-bold text-white">${escapeHtml(h.name)} <span class="text-cyan-400 font-mono">(${escapeHtml(h.dialect)})</span></div><pre class="mt-2 p-2 bg-black rounded text-[11px] font-mono text-emerald-300 overflow-x-auto">${escapeHtml(h.query_text)}</pre></div>
-          <button type="button" onclick="deleteHunt('${h.id}')" class="text-xs text-rose-400 hover:underline">Delete</button>
-        </div>`).join("") || `<div class="text-xs text-slate-500">No saved hunts yet.</div>`;
-    }
+  async function runSavedHunt(huntId) {
+  try {
+    const list = await safeJsonFetch("/api/hunts");
+    const hunt = list.find(h => h.id === huntId);
+    if (!hunt) return showToast("Saved hunt not found.", true);
+
+    switchView("hunt-kql");
+    document.getElementById("kql-editor").value = hunt.query_text;
+    document.getElementById("save-hunt-name").value = hunt.name;
+    await runKqlEditor();
+    showToast(`Running saved hunt: ${hunt.name}`);
+  } catch (e) {
+    showToast(e.message, true);
+  }
+}
+
+async function loadSavedHunts() {
+  const el = document.getElementById("saved-hunts-list");
+  try {
+    const list = await safeJsonFetch("/api/hunts");
+    el.innerHTML = list.map(h => `
+      <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl p-4 flex flex-col gap-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="text-xs font-bold text-white">
+            ${escapeHtml(h.name)}
+            <span class="ml-1.5 px-2 py-0.5 rounded bg-cyan-950/60 border border-cyan-500/40 text-cyan-300 font-mono text-[10px]">${escapeHtml(h.dialect || "KQL")}</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" onclick="runSavedHunt('${escapeHtml(h.id)}')"
+              class="px-3 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-300 text-[11px] font-semibold">
+              ▶ Run KQL
+            </button>
+            <button type="button" onclick="deleteHunt('${escapeHtml(h.id)}')"
+              class="px-2.5 py-1 rounded-lg bg-rose-950/40 hover:bg-rose-950/80 border border-rose-500/30 text-rose-300 text-[11px]">
+              Delete
+            </button>
+          </div>
+        </div>
+        <pre class="p-2.5 bg-black border border-slate-800 rounded-lg text-[11px] font-mono text-emerald-300 overflow-x-auto">${escapeHtml(h.query_text)}</pre>
+      </div>`).join("") || `<div class="text-xs text-slate-500">No saved hunts yet. Go to Hunt (KQL) to generate and save one.</div>`;
+  } catch (e) {
+    el.innerHTML = `<div class="text-xs text-rose-400">${escapeHtml(e.message)}</div>`;
+  }
+}
 
     async function deleteHunt(id) { await safeJsonFetch(`/api/hunts/${id}`, { method: "DELETE" }); loadSavedHunts(); }
 
@@ -1252,13 +1288,34 @@ async function promptStageTransition(incId, targetStage) {
       } catch (e) { showToast(e.message, true); }
     }
 
-    async function saveCurrentHunt() {
-      const name = document.getElementById("save-hunt-name").value.trim();
-      const query_text = document.getElementById("kql-editor").value.trim();
-      if (!name || !query_text) return showToast("Provide hunt name and query", true);
-      await safeJsonFetch("/api/hunts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, query_text, dialect: "KQL" }) });
-      showToast("Hunt saved");
-    }
+  async function saveCurrentHunt() {
+  const nameEl = document.getElementById("save-hunt-name");
+  const editorEl = document.getElementById("kql-editor");
+  const name = nameEl.value.trim();
+  const query_text = editorEl.value.trim();
+
+  if (!name || !query_text) {
+    return showToast("Provide both a Hunt Name and KQL query before saving.", true);
+  }
+
+  const btn = event?.currentTarget;
+  if (btn) { btn.disabled = true; btn.textContent = "Saving..."; }
+
+  try {
+    const res = await safeJsonFetch("/api/hunts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, query_text, dialect: "KQL" }),
+    });
+    showToast(`✓ Hunt "${res.name}" saved to Turso DB`);
+    nameEl.value = "";
+    await loadSavedHunts();
+  } catch (e) {
+    showToast(e.message, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Save Hunt"; }
+  }
+}
 
     async function translateQuery() {
       const src = document.getElementById("qb-src").value, tgt = document.getElementById("qb-tgt").value, q = document.getElementById("qb-in").value.trim();

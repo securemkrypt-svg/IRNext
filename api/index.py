@@ -818,10 +818,37 @@ async def ask_ai_rag(body: AskRagRequest):
     )
     return {"answer": resp.text or "No response generated.", "total_tracked": total, "by_severity": sev_rows}
 
-@app.get("/api/hunts")
-async def list_saved_hunts():
+@app.post("/api/hunts")
+async def create_saved_hunt(body: SavedHuntRequest):
     await ensure_db()
-    return await turso_exec("SELECT * FROM saved_hunts ORDER BY created_at DESC")
+    name = body.name.strip()
+    query_text = body.query_text.strip()
+    if not name or not query_text:
+        raise HTTPException(status_code=400, detail="Hunt name and KQL query are required.")
+
+    # Prevent duplicate hunt name OR exact duplicate query
+    existing = await turso_exec(
+        """SELECT id, name FROM saved_hunts
+           WHERE lower(name) = lower(?) OR trim(query_text) = trim(?)
+           LIMIT 1""",
+        [name, query_text],
+    )
+    if existing:
+        dup_name = existing[0]["name"]
+        raise HTTPException(
+            status_code=409,
+            detail=f"Duplicate hunt blocked: already saved as '{dup_name}'.",
+        )
+
+    hid = f"hunt-{str(uuid.uuid4())[:8]}"
+    now_iso = datetime.now(timezone.utc).isoformat()
+    await turso_exec(
+        """INSERT INTO saved_hunts
+           (id, name, description, dialect, query_text, mitre_tags, created_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        [hid, name, body.description.strip(), body.dialect, query_text, json.dumps(body.mitre_tags), body.created_by, now_iso],
+    )
+    return {"id": hid, "name": name, "status": "saved"}
 
 @app.post("/api/hunts")
 async def create_saved_hunt(body: SavedHuntRequest):
