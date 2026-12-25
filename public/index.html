@@ -551,12 +551,18 @@
         <input id="save-hunt-name" type="text" placeholder="Hunt Name..." class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs" />
         <button type="button" onclick="saveCurrentHunt(this)" class="px-4 py-2 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold">Save Hunt</button>
       </div>
-        <div id="kql-meta" class="hidden flex items-center justify-between text-[11px] font-mono text-slate-400">
+       <div id="kql-meta" class="hidden flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
         <span id="kql-count">0 rows</span>
-        <button type="button" onclick="toggleKqlViewMode()" id="kql-view-btn"
-          class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300 text-[10px]">
-          Switch to Raw JSON
-        </button>
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" onclick="openKqlSmartMode()"
+            class="px-3 py-1 rounded bg-cyan-600/25 hover:bg-cyan-600/45 border border-cyan-500/50 text-cyan-200 text-[10px] font-semibold">
+            ⛶ Maximize &amp; Smart Mode
+          </button>
+          <button type="button" onclick="toggleKqlViewMode()" id="kql-view-btn"
+            class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300 text-[10px]">
+            Switch to Raw JSON
+          </button>
+        </div>
       </div>
       <div id="kql-results" class="bg-[#0b1221] border border-slate-800 rounded-xl overflow-auto max-h-[420px] text-[11px] font-mono text-slate-400 p-4">
         Run a KQL query above to view results.
@@ -1318,11 +1324,14 @@ function selectIncident(incId) {
   const curIdx = stages.indexOf(inc.ir_stage || "Assignment");
   const nextStage = stages[Math.min(curIdx + 1, stages.length - 1)];
 
-  const notesHtml = (inc.work_notes || []).map(n => `
-    <div class="p-2.5 rounded-lg bg-[#070b14] border border-slate-800 text-xs flex items-start justify-between gap-2">
+const notesHtml = (inc.work_notes || []).map(n => `
+  <div class="p-2.5 rounded-lg bg-[#070b14] border border-slate-800 text-xs space-y-2">
+    <div class="flex items-start justify-between gap-2">
       <div><span class="font-bold text-cyan-300">${escapeHtml(n.author)}</span>: <span class="text-slate-200">${escapeHtml(n.note)}</span></div>
       ${syncIconHtml(n.synced_to_sentinel, n.sync_error)}
-    </div>`).join("") || `<div class="text-xs text-slate-500">No work notes yet.</div>`;
+    </div>
+    ${n.attachment_data ? `<img src="${n.attachment_data}" class="max-h-56 rounded border border-slate-700 cursor-pointer" onclick="openEvidenceModal(this.src)" alt="Evidence" />` : ""}
+  </div>`).join("") || `<div class="text-xs text-slate-500">No work notes yet.</div>`;
 
   document.getElementById("incident-detail").innerHTML = `
     <!-- Header Bar -->
@@ -1358,6 +1367,10 @@ function selectIncident(incId) {
         <div class="flex items-center gap-2">
           <button type="button" onclick="runAiTriage('${inc.incident_id}')" class="px-3 py-1.5 rounded-lg bg-cyan-600/30 hover:bg-cyan-600/50 border border-cyan-500/50 text-cyan-200 text-xs font-semibold">✦ AI Triage</button>
           <button type="button" onclick="promptStageTransition('${inc.incident_id}', '${nextStage}')" class="px-3 py-1.5 rounded-lg bg-indigo-600/40 hover:bg-indigo-600/60 border border-indigo-500/50 text-indigo-200 text-xs font-semibold">→ ${escapeHtml(nextStage)}</button>
+          <button type="button" onclick="downloadIncidentPdfReport('${inc.incident_id}')"
+            class="px-3 py-1.5 rounded-lg bg-emerald-600/30 hover:bg-emerald-600/50 border border-emerald-500/50 text-emerald-200 text-xs font-semibold">
+            📄 PDF IR Report
+          </button>
         </div>
       </div>
     </div>
@@ -2751,6 +2764,107 @@ async function loadThreatMap() {
   draw();
 })();
 
+let kqlFlagsMap = {};
+let smCapturedDataUrl = null;
+
+function openEvidenceModal(dataUrl) {
+  const m = document.createElement("div");
+  m.className = "fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-6 cursor-pointer";
+  m.onclick = () => m.remove();
+  m.innerHTML = `<img src="${dataUrl}" class="max-w-full max-h-full rounded-xl border border-slate-700 shadow-2xl" />`;
+  document.body.appendChild(m);
+}
+
+function onSmartAlertChange() {
+  const hasAlert = Boolean(document.getElementById("sm-alert-select")?.value);
+  document.getElementById("sm-ai-btn").disabled = !hasAlert;
+  document.getElementById("sm-cap-btn").disabled = !hasAlert;
+}
+
+async function populateSmartAlertDropdown(filterText = "") {
+  const sel = document.getElementById("sm-alert-select");
+  if (!sel) return;
+  if (!incidentsCache.length) { try { incidentsCache = await safeJsonFetch("/api/incidents"); } catch {} }
+  const active = incidentsCache.filter(i => (i.sentinel_status || "New") !== "Closed" && (i.ir_stage || "") !== "Resolution");
+  const term = (filterText || "").trim().toLowerCase();
+  const filtered = active.filter(i => !term || `${i.ticket_number || ""} ${i.assigned_to || ""} ${i.title || ""}`.toLowerCase().includes(term));
+  const cur = sel.value;
+  sel.innerHTML = `<option value="">-- Select Active Alert (Required) --</option>` +
+    filtered.map(i => `<option value="${escapeHtml(i.incident_id)}" ${i.incident_id === cur ? "selected" : ""}>${escapeHtml(`${i.ticket_number} | ${i.assigned_to || "T1-Triage-Bin"} | ${(i.title || "").slice(0, 32)}`)}</option>`).join("");
+  onSmartAlertChange();
+}
+
+function renderSmartModeTable() {
+  const container = document.getElementById("sm-table-container");
+  const cols = kqlLastResult.columns || [];
+  const rows = (kqlLastResult.rows || []).slice(0, 200);
+  if (!rows.length) { container.innerHTML = `<div class="p-8 text-center text-xs font-mono text-slate-500">No rows to display.</div>`; return; }
+  container.innerHTML = `
+    <table class="w-full text-left text-xs border-collapse font-mono">
+      <thead class="sticky top-0 bg-[#070b14] text-cyan-300 text-[10px] uppercase border-b border-slate-800 z-10">
+        <tr><th class="px-3 py-2 text-slate-500 w-10">#</th>${cols.map(c => `<th class="px-3 py-2 whitespace-nowrap">${escapeHtml(c)}</th>`).join("")}</tr>
+      </thead>
+      <tbody class="divide-y divide-slate-800/60 text-[11px] text-slate-200">
+        ${rows.map((r, idx) => {
+          const flag = kqlFlagsMap[idx];
+          const rowCls = flag
+            ? (flag.severity === "high" ? "bg-rose-950/60 border-l-4 border-l-rose-500 text-rose-100" : "bg-amber-950/45 border-l-4 border-l-amber-400 text-amber-100")
+            : "hover:bg-slate-800/40";
+          const badge = flag
+            ? `<div class="mt-1 inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-rose-900/95 border border-rose-500/70 text-[10px] text-rose-100"><span class="font-bold tracking-wider text-rose-300">SUSP</span><span>${escapeHtml(flag.reason)}</span></div>`
+            : "";
+          return `<tr class="${rowCls}"><td class="px-3 py-2 text-slate-400">${idx + 1}</td>${cols.map((c, ci) => {
+            const val = r[c] === null || r[c] === undefined ? "" : String(r[c]);
+            return `<td class="px-3 py-2 max-w-[320px] truncate whitespace-nowrap" title="${escapeHtml(val)}">${escapeHtml(val)}${ci === 0 ? badge : ""}</td>`;
+          }).join("")}</tr>`;
+        }).join("")}
+      </tbody>
+    </table>`;
+}
+
+async function openKqlSmartMode() {
+  if (!(kqlLastResult.rows || []).length) return showToast("Run a KQL query first.", true);
+  document.getElementById("sm-row-count").textContent = `${kqlLastResult.rows.length} rows`;
+  document.getElementById("kql-smart-modal").classList.remove("hidden");
+  document.getElementById("sm-alert-filter").value = "";
+  await populateSmartAlertDropdown("");
+  renderSmartModeTable();
+}
+
+function closeKqlSmartMode() { document.getElementById("kql-smart-modal").classList.add("hidden"); }
+
+async function runSmartModeAiAnalysis() {
+  const incId = document.getElementById("sm-alert-select")?.value;
+  if (!incId) return showToast("Select an active alert first (required).", true);
+  const btn = document.getElementById("sm-ai-btn");
+  btn.disabled = true; btn.textContent = "Correlating with RAG...";
+  try {
+    const d = await safeJsonFetch("/api/hunt/annotate-kql", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ incident_id: incId, query: document.getElementById("kql-editor").value.trim(), rows: (kqlLastResult.rows || []).slice(0, 80) }),
+    });
+    kqlFlagsMap = {};
+    (d.flags || []).forEach(f => { kqlFlagsMap[f.row_index] = f; });
+    document.getElementById("sm-ai-summary").textContent = `🚩 Highlighted ${(d.flags || []).length} row(s): ${d.summary || ""}`;
+    document.getElementById("sm-ai-verdict").textContent = `Suggested: ${d.recommended_verdict || "Needs Investigation"}`;
+    document.getElementById("sm-ai-banner").classList.remove("hidden");
+    renderSmartModeTable();
+    showToast(`Flagged ${(d.flags || []).length} SUSP row(s).`);
+  } catch (e) { showToast(e.message, true); }
+  finally { btn.disabled = false; btn.textContent = "🚩 Run AI Red-Mark Analysis"; }
+}
+
+async function captureSmartModeEvidence() {
+  if (!window.html2canvas) return showToast("html2canvas not loaded.", true);
+  try {
+    showToast("Capturing red-marked table...");
+    const canvas = await html2canvas(document.getElementById("sm-table-container"), { backgroundColor: "#0b1221", scale: 1.5 });
+    smCapturedDataUrl = canvas.toDataURL("image/jpeg", 0.78);
+    document.getElementById("sm-evidence-preview").src = smCapturedDataUrl;
+    document.getElementById("sm-evidence-box").classList.remove("hidden");
+  } catch (e) { showToast("Capture failed: " + e.message, true); }
+}
+
 async function attachSmartModeEvidence() {
   const incId = document.getElementById("sm-alert-select")?.value;
   const note = document.getElementById("sm-evidence-note").value.trim();
@@ -3034,6 +3148,45 @@ async function downloadIncidentPdfReport(incId) {
     </div>
   </div>
 </aside>
+
+<!-- FULL-SCREEN KQL SMART MODE MODAL -->
+<div id="kql-smart-modal" class="hidden fixed inset-0 z-50 bg-[#04070d]/95 backdrop-blur-sm flex flex-col p-4 gap-3">
+  <div class="flex flex-wrap items-center justify-between gap-3 bg-[#0b1221] border border-cyan-500/40 rounded-xl px-4 py-3">
+    <div class="flex flex-wrap items-center gap-2.5">
+      <span class="px-2 py-0.5 rounded bg-cyan-950 border border-cyan-500/50 text-cyan-300 font-mono text-[10px] font-bold">SMART MODE</span>
+      <span id="sm-row-count" class="text-xs font-mono text-slate-300">0 rows</span>
+      <input id="sm-alert-filter" type="text" placeholder="Filter Alert ID or Assignee..."
+        oninput="populateSmartAlertDropdown(this.value)"
+        class="w-44 bg-[#070b14] border border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-white outline-none focus:border-cyan-500" />
+      <select id="sm-alert-select" onchange="onSmartAlertChange()"
+        class="bg-[#070b14] border border-amber-500/60 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-amber-200 max-w-[320px] outline-none">
+        <option value="">-- Select Active Alert (Required) --</option>
+      </select>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <button type="button" onclick="runSmartModeAiAnalysis()" id="sm-ai-btn" disabled
+        class="px-3 py-1.5 rounded-lg bg-rose-600/30 hover:bg-rose-600/50 border border-rose-500/60 text-rose-200 text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed">
+        🚩 Run AI Red-Mark Analysis
+      </button>
+      <button type="button" onclick="captureSmartModeEvidence()" id="sm-cap-btn" disabled
+        class="px-3 py-1.5 rounded-lg bg-amber-600/25 hover:bg-amber-600/45 border border-amber-500/50 text-amber-200 text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed">
+        📸 Capture &amp; Save Timeline
+      </button>
+      <button type="button" onclick="closeKqlSmartMode()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs">✕ Exit</button>
+    </div>
+  </div>
+  <div id="sm-ai-banner" class="hidden px-4 py-2.5 rounded-xl bg-rose-950/35 border border-rose-500/40 text-xs font-mono text-rose-200 flex flex-wrap items-center justify-between gap-2">
+    <span id="sm-ai-summary"></span>
+    <span id="sm-ai-verdict" class="px-2.5 py-0.5 rounded bg-rose-900 border border-rose-500/60 text-rose-100 text-[10px] font-bold"></span>
+  </div>
+  <div id="sm-evidence-box" class="hidden bg-[#0b1221] border border-amber-500/40 rounded-xl p-3 flex flex-wrap items-center gap-3">
+    <img id="sm-evidence-preview" class="h-16 rounded border border-slate-700 bg-black object-contain" alt="Evidence preview" />
+    <input id="sm-evidence-note" type="text" placeholder="Add IR evidence note..."
+      class="flex-1 min-w-[240px] bg-[#070b14] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-amber-400" />
+    <button type="button" onclick="attachSmartModeEvidence()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white">Save Evidence</button>
+  </div>
+  <div id="sm-table-container" class="flex-1 bg-[#0b1221] border border-slate-800 rounded-xl overflow-auto"></div>
+</div>
 
 </body>
 </html>
