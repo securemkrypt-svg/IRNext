@@ -214,6 +214,7 @@ async def ensure_db():
         ("INSERT OR IGNORE INTO analysts (id, name, role, email) VALUES (?, ?, ?, ?)", ["mohan", "Mohan Krishna", "Senior Threat Detection Engineer", "mohan@mkrypt.local"]),
         ("INSERT OR IGNORE INTO analysts (id, name, role, email) VALUES (?, ?, ?, ?)", ["analyst1", "Tier-1 SOC Analyst", "Incident Responder", "t1-soc@mkrypt.local"]),
         ("CREATE TABLE IF NOT EXISTS evidence_timeline (id TEXT PRIMARY KEY, incident_id TEXT NOT NULL, event_time_utc TEXT, kql_query TEXT, pattern_label TEXT, severity TEXT, explanation TEXT, row_snapshot_json TEXT, ai_summary TEXT, created_by TEXT DEFAULT 'Mohan Krishna', created_at TEXT NOT NULL)", None),
+        ("CREATE TABLE IF NOT EXISTS ir_reports (incident_id TEXT PRIMARY KEY, ticket_number TEXT, title TEXT, human_verdict TEXT, conclusion_comment TEXT, metrics_json TEXT, report_html_json TEXT, generated_at_utc TEXT NOT NULL)", None),
     ])
     for alter_sql in (
         "ALTER TABLE ticket_state ADD COLUMN snow_state TEXT DEFAULT 'New'",
@@ -224,6 +225,8 @@ async def ensure_db():
         "ALTER TABLE ir_lifecycle ADD COLUMN mitre_tactics TEXT",
         "ALTER TABLE ir_lifecycle ADD COLUMN human_verdict TEXT",
         "ALTER TABLE work_notes ADD COLUMN attachment_data TEXT",
+        "ALTER TABLE ir_lifecycle ADD COLUMN triaged_utc TEXT",
+        "ALTER TABLE ir_lifecycle ADD COLUMN recovered_utc TEXT",
     ):
         try:
             await turso_exec(alter_sql)
@@ -326,6 +329,31 @@ async def _bg_sync_sentinel_comment(incident_id: str, comment_id: str, author: s
             )
         except Exception:
             pass
+
+async def _bg_close_sentinel_incident(
+    incident_id: str,
+    classification: str,
+    classification_reason: str,
+    conclusion_comment: str,
+):
+    """Closes the incident in Microsoft Sentinel with final verdict + conclusion comment."""
+    try:
+        arm_token = await get_azure_token("https://management.azure.com/.default")
+        headers = {"Authorization": f"Bearer {arm_token}", "Content-Type": "application/json"}
+        url = f"{SENTINEL_BASE}/incidents/{incident_id}?api-version={SENTINEL_API_VER}"
+        async with httpx.AsyncClient(timeout=20) as client:
+            cur = await client.get(url, headers=headers)
+            if cur.status_code != 200:
+                return
+            inc_obj = cur.json()
+            props = inc_obj.get("properties", {})
+            props["status"] = "Closed"
+            props["classification"] = classification
+            props["classificationReason"] = classification_reason
+            props["classificationComment"] = f"[MKRYPT IRNext] {conclusion_comment}"
+            await client.put(url, headers=headers, json={"etag": inc_obj.get("etag"), "properties": props})
+    except Exception:
+        pass
 
 async def _bg_learn_from_case(incident_id: str):
     """Automatically embeds title + entities + work notes + AI/Human verdicts into Turso RAG memory."""
@@ -623,12 +651,13 @@ async def list_incidents():
             "ir_stage": ir.get("current_stage") or default_stage,
             "sla_minutes": ir.get("sla_minutes") or SLA_BY_SEVERITY.get(sev, 60),
             "ir_timestamps": {
-                "Assignment": ir.get("assigned_utc"),
-                "Acknowledgement": ir.get("acknowledged_utc"),
-                "Containment": ir.get("contained_utc"),
-                "Eradication": ir.get("eradicated_utc"),
-                "Resolution": ir.get("resolved_utc"),
-            },
+                    "Acknowledgement": ir.get("acknowledged_utc"),
+                    "Triage": ir.get("triaged_utc"),
+                    "Containment": ir.get("contained_utc"),
+                    "Eradication": ir.get("eradicated_utc"),
+                    "Recovery": ir.get("recovered_utc"),
+                    "Resolution": ir.get("resolved_utc"),
+                },
             "ai_analysis": local.get("ai_analysis"),
             "work_notes": notes_by_inc.get(inc_id, []),
             "raw_properties": props,
@@ -674,12 +703,14 @@ async def assign_incident_once(incident_id: str, body: AssignRequest, background
             [body.assignee, now_iso, incident_id],
         ),
         (
-            """INSERT INTO ir_lifecycle (incident_id, assignee, current_stage, assigned_utc)
-               VALUES (?, ?, 'Assignment', ?)
+            """INSERT INTO ir_lifecycle (incident_id, assignee, current_stage, assigned_utc, acknowledged_utc)
+               VALUES (?, ?, 'Triage', ?, ?)
                ON CONFLICT(incident_id) DO UPDATE SET
                assignee = excluded.assignee,
-               assigned_utc = COALESCE(ir_lifecycle.assigned_utc, excluded.assigned_utc)""",
-            [incident_id, body.assignee, now_iso],
+               current_stage = 'Triage',
+               assigned_utc = COALESCE(ir_lifecycle.assigned_utc, excluded.assigned_utc),
+               acknowledged_utc = COALESCE(ir_lifecycle.acknowledged_utc, excluded.acknowledged_utc)""",
+            [incident_id, body.assignee, now_iso, now_iso],
         ),
         (
             "INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, sync_error, created_at) VALUES (?, ?, ?, ?, 0, NULL, ?)",
@@ -714,12 +745,20 @@ async def add_nonblocking_work_note(incident_id: str, body: WorkNoteRequest, bac
     }
 
 @app.post("/api/incidents/{incident_id}/stage")
+@app.post("/api/incidents/{incident_id}/stage")
 async def transition_ir_stage(incident_id: str, body: StageTransitionRequest, background_tasks: BackgroundTasks):
-    background_tasks.add_task(_bg_learn_from_case, incident_id)
     await ensure_db()
     if len(body.justification.strip()) < 5:
         raise HTTPException(status_code=400, detail="Proper justification (min 5 characters) is required")
-    cols = {"Assignment": "assigned_utc", "Acknowledgement": "acknowledged_utc", "Containment": "contained_utc", "Eradication": "eradicated_utc", "Resolution": "resolved_utc"}
+
+    cols = {
+        "Acknowledgement": "acknowledged_utc",
+        "Triage": "triaged_utc",
+        "Containment": "contained_utc",
+        "Eradication": "eradicated_utc",
+        "Recovery": "recovered_utc",
+        "Resolution": "resolved_utc",
+    }
     col = cols.get(body.target_stage)
     if not col:
         raise HTTPException(status_code=400, detail=f"Invalid IR stage: {body.target_stage}")
@@ -727,26 +766,81 @@ async def transition_ir_stage(incident_id: str, body: StageTransitionRequest, ba
     now_iso = datetime.now(timezone.utc).isoformat()
     sla_mins = SLA_BY_SEVERITY.get(body.severity, 60)
     comment_id = str(uuid.uuid4())
-    note_msg = f"[IR Phase: {body.target_stage}] Assignee: {body.assignee} | Justification: {body.justification.strip()}"
+    is_closing = body.target_stage == "Resolution"
 
     human_map = {
-    "TruePositive": "True Positive",
-    "BenignPositive": "Benign Positive",
-    "FalsePositive": "False Positive",
-     }
-    h_verdict = human_map.get(body.classification) if body.target_stage == "Resolution" else None
+        "TruePositive": "True Positive",
+        "BenignPositive": "Benign Positive",
+        "FalsePositive": "False Positive",
+    }
+    h_verdict = human_map.get(body.classification, body.classification) if is_closing else None
+    note_msg = (
+        f"[CLOSED · Verdict: {h_verdict} ({body.classification_reason}) · Incident: {body.ticket_number or incident_id}] {body.justification.strip()}"
+        if is_closing
+        else f"[IR Phase: {body.target_stage}] Assignee: {body.assignee} | Justification: {body.justification.strip()}"
+    )
 
     await turso_batch([
-        ("INSERT INTO ir_lifecycle (incident_id, ticket_number, title, severity, assignee, current_stage, created_utc, sla_minutes, last_justification) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(incident_id) DO UPDATE SET ticket_number = COALESCE(NULLIF(ir_lifecycle.ticket_number, ''), excluded.ticket_number), title = COALESCE(NULLIF(ir_lifecycle.title, ''), excluded.title), severity = COALESCE(NULLIF(ir_lifecycle.severity, ''), excluded.severity), created_utc = COALESCE(ir_lifecycle.created_utc, excluded.created_utc), assignee = excluded.assignee, current_stage = excluded.current_stage, last_justification = excluded.last_justification", [incident_id, body.ticket_number, body.title, body.severity, body.assignee, body.target_stage, body.created_utc or now_iso, sla_mins, body.justification.strip()]),
-        ( f"UPDATE ir_lifecycle SET {col} = COALESCE({col}, ?), human_verdict = COALESCE(?, human_verdict) WHERE incident_id = ?",
-        [now_iso, h_verdict, incident_id],
-       ),
-        ("UPDATE ticket_state SET assigned_to = ?, snow_state = ?, updated_at = ? WHERE incident_id = ?", [body.assignee, "Resolved" if body.target_stage == "Resolution" else "In Progress", now_iso, incident_id]),
-        ("INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, sync_error, created_at) VALUES (?, ?, ?, ?, 0, NULL, ?)", [comment_id, incident_id, body.assignee, note_msg, now_iso]),
+        (
+            """INSERT INTO ir_lifecycle (incident_id, ticket_number, title, severity, assignee, current_stage, created_utc, sla_minutes, last_justification)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(incident_id) DO UPDATE SET
+               ticket_number = COALESCE(NULLIF(ir_lifecycle.ticket_number, ''), excluded.ticket_number),
+               title = COALESCE(NULLIF(ir_lifecycle.title, ''), excluded.title),
+               severity = COALESCE(NULLIF(ir_lifecycle.severity, ''), excluded.severity),
+               created_utc = COALESCE(ir_lifecycle.created_utc, excluded.created_utc),
+               assignee = excluded.assignee,
+               current_stage = excluded.current_stage,
+               last_justification = excluded.last_justification""",
+            [incident_id, body.ticket_number, body.title, body.severity, body.assignee, body.target_stage, body.created_utc or now_iso, sla_mins, body.justification.strip()],
+        ),
+        (
+            f"UPDATE ir_lifecycle SET {col} = COALESCE({col}, ?), human_verdict = COALESCE(?, human_verdict) WHERE incident_id = ?",
+            [now_iso, h_verdict, incident_id],
+        ),
+        (
+            "UPDATE ticket_state SET assigned_to = ?, snow_state = ?, updated_at = ? WHERE incident_id = ?",
+            [body.assignee, "Resolved" if is_closing else "In Progress", now_iso, incident_id],
+        ),
+        (
+            "INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, sync_error, created_at) VALUES (?, ?, ?, ?, 0, NULL, ?)",
+            [comment_id, incident_id, body.assignee, note_msg, now_iso],
+        ),
     ])
 
     background_tasks.add_task(_bg_sync_sentinel_comment, incident_id, comment_id, body.assignee, note_msg)
-    return {"status": "Saved (syncing to Sentinel)", "ir_stage": body.target_stage, "comment_id": comment_id}
+    if is_closing:
+        background_tasks.add_task(
+            _bg_close_sentinel_incident,
+            incident_id,
+            body.classification,
+            body.classification_reason,
+            body.justification.strip(),
+        )
+        report_payload = await get_incident_report_data(incident_id)
+        await turso_exec(
+            """INSERT INTO ir_reports (incident_id, ticket_number, title, human_verdict, conclusion_comment, metrics_json, report_html_json, generated_at_utc)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(incident_id) DO UPDATE SET
+               human_verdict = excluded.human_verdict,
+               conclusion_comment = excluded.conclusion_comment,
+               metrics_json = excluded.metrics_json,
+               report_html_json = excluded.report_html_json,
+               generated_at_utc = excluded.generated_at_utc""",
+            [
+                incident_id,
+                body.ticket_number or "",
+                body.title or "",
+                h_verdict or "",
+                body.justification.strip(),
+                json.dumps(report_payload.get("metrics", {})),
+                json.dumps(report_payload),
+                now_iso,
+            ],
+        )
+
+    background_tasks.add_task(_bg_learn_from_case, incident_id)
+    return {"status": "Saved (syncing to Sentinel)", "ir_stage": body.target_stage, "human_verdict": h_verdict, "comment_id": comment_id}
 
 # --- 8. AI Triage & RAG History ---
 async def _fetch_previous_occurrences(incident_id: str, title: str, severity: str = "Medium", description: str = "", entities: list[str] = None) -> dict:
@@ -2075,6 +2169,20 @@ async def save_evidence_timeline(incident_id: str, body: SaveTimelineEvidenceReq
     return {"saved_events": len(body.items), "comment_id": comment_id}
 
 
+def _mins_between(start_iso: Optional[str], end_iso: Optional[str]) -> Optional[float]:
+    if not start_iso or not end_iso:
+        return None
+    try:
+        t1 = datetime.fromisoformat(str(start_iso).replace("Z", "+00:00"))
+        t2 = datetime.fromisoformat(str(end_iso).replace("Z", "+00:00"))
+        if t1.tzinfo is None:
+            t1 = t1.replace(tzinfo=timezone.utc)
+        if t2.tzinfo is None:
+            t2 = t2.replace(tzinfo=timezone.utc)
+        return round(max(0.0, (t2 - t1).total_seconds() / 60.0), 1)
+    except Exception:
+        return None
+
 @app.get("/api/incidents/{incident_id}/report-data")
 async def get_incident_report_data(incident_id: str):
     await ensure_db()
@@ -2097,6 +2205,15 @@ async def get_incident_report_data(incident_id: str):
     except Exception:
         pass
 
+    metrics = {
+        "mtta_mins": _mins_between(ir.get("created_utc"), ir.get("acknowledged_utc") or ir.get("assigned_utc")),
+        "mtt_triage_mins": _mins_between(ir.get("acknowledged_utc") or ir.get("created_utc"), ir.get("triaged_utc")),
+        "mttc_mins": _mins_between(ir.get("created_utc"), ir.get("contained_utc")),
+        "mtte_mins": _mins_between(ir.get("created_utc"), ir.get("eradicated_utc")),
+        "mttr_mins": _mins_between(ir.get("created_utc"), ir.get("resolved_utc")),
+        "sla_target_mins": ir.get("sla_minutes") or 60,
+    }
+
     return {
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "incident": {
@@ -2105,6 +2222,7 @@ async def get_incident_report_data(incident_id: str):
             "snow_state": ts.get("snow_state") or "Resolved",
             "ai_analysis": ts.get("ai_analysis") or "",
         },
+        "metrics": metrics,
         "entities": ent_rows,
         "work_notes": note_rows,
         "sandbox_jobs": sb_rows,

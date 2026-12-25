@@ -1171,6 +1171,7 @@ async function pickUpIncident(incId) {
     const inc = incidentsCache.find(i => i.incident_id === incId);
     if (inc) {
       inc.assigned_to = assignee;
+      inc.ir_stage = "Triage";
       inc.work_notes = inc.work_notes || [];
       inc.work_notes.unshift({
         author: assignee,
@@ -1320,8 +1321,8 @@ function selectIncident(incId) {
   if (!inc) return;
 
   const createdStr = inc.created_time ? new Date(inc.created_time).toLocaleString() : "";
-  const stages = ["Assignment", "Acknowledgement", "Containment", "Eradication", "Resolution"];
-  const curIdx = stages.indexOf(inc.ir_stage || "Assignment");
+  const stages = ["Acknowledgement", "Triage", "Containment", "Eradication", "Recovery", "Resolution"];
+  const isClosed = (inc.ir_stage === "Resolution" || inc.sentinel_status === "Closed");  const curIdx = stages.indexOf(inc.ir_stage || "Assignment");
   const nextStage = stages[Math.min(curIdx + 1, stages.length - 1)];
 
 const notesHtml = (inc.work_notes || []).map(n => `
@@ -1367,10 +1368,11 @@ const notesHtml = (inc.work_notes || []).map(n => `
         <div class="flex items-center gap-2">
           <button type="button" onclick="runAiTriage('${inc.incident_id}')" class="px-3 py-1.5 rounded-lg bg-cyan-600/30 hover:bg-cyan-600/50 border border-cyan-500/50 text-cyan-200 text-xs font-semibold">✦ AI Triage</button>
           <button type="button" onclick="promptStageTransition('${inc.incident_id}', '${nextStage}')" class="px-3 py-1.5 rounded-lg bg-indigo-600/40 hover:bg-indigo-600/60 border border-indigo-500/50 text-indigo-200 text-xs font-semibold">→ ${escapeHtml(nextStage)}</button>
-          <button type="button" onclick="downloadIncidentPdfReport('${inc.incident_id}')"
-            class="px-3 py-1.5 rounded-lg bg-emerald-600/30 hover:bg-emerald-600/50 border border-emerald-500/50 text-emerald-200 text-xs font-semibold">
-            📄 PDF IR Report
-          </button>
+          <button type="button" onclick="downloadIncidentPdfReport('${inc.incident_id}')" ${isClosed ? "" : "disabled"}
+        title="${isClosed ? "Download Audit-Ready PDF IR Report" : "Close the incident (Resolution) to enable PDF IR Report"}"
+        class="px-3 py-1.5 rounded-lg bg-emerald-600/30 hover:bg-emerald-600/50 border border-emerald-500/50 text-emerald-200 text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed">
+        📄 PDF IR Report
+        </button>
         </div>
       </div>
     </div>
@@ -1414,7 +1416,7 @@ const notesHtml = (inc.work_notes || []).map(n => `
         <span class="font-bold uppercase tracking-wider text-cyan-400">Incident Response Lifecycle</span>
         <span class="text-slate-400">Current: <span class="text-white">${escapeHtml(inc.ir_stage || "Assignment")}</span></span>
       </div>
-      <div class="grid grid-cols-5 gap-2">
+      <div class="grid grid-cols-6 gap-2">
         ${stages.map((st, idx) => {
           const active = (inc.ir_stage || "Assignment") === st;
           return `<button type="button" onclick="promptStageTransition('${inc.incident_id}', '${st}')" class="p-2 rounded-lg border text-left text-[11px] ${active ? "bg-cyan-950/60 border-cyan-400 text-cyan-200" : "bg-[#0b1221] border-slate-800 text-slate-400 hover:border-slate-700"}">${idx + 1}. ${st}</button>`;
@@ -1523,9 +1525,55 @@ async function loadIncidentEntities(incId) {
   } catch (e) { el.innerHTML = `<span class="text-slate-500">Unable to load entities.</span>`; }
 }
 
+let pendingCloseIncId = null;
+
+function closeVerdictModal() {
+  document.getElementById("close-verdict-modal").classList.add("hidden");
+  pendingCloseIncId = null;
+}
+
+async function submitClosureVerdict() {
+  if (!pendingCloseIncId) return;
+  const inc = incidentsCache.find(i => i.incident_id === pendingCloseIncId);
+  const classification = document.getElementById("cv-classification").value;
+  const classification_reason = document.getElementById("cv-reason").value;
+  const justification = document.getElementById("cv-comment").value.trim();
+  if (justification.length < 5) return showToast("Enter a conclusion comment (min 5 chars).", true);
+
+  try {
+    await safeJsonFetch(`/api/incidents/${pendingCloseIncId}/stage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        assignee: inc?.assigned_to || "Mohan Krishna",
+        target_stage: "Resolution",
+        justification,
+        classification,
+        classification_reason,
+        severity: inc?.severity || "Medium",
+        title: inc?.title,
+        ticket_number: inc?.ticket_number,
+        created_utc: inc?.created_time,
+      }),
+    });
+    if (inc) { inc.ir_stage = "Resolution"; inc.sentinel_status = "Closed"; }
+    closeVerdictModal();
+    selectIncident(pendingCloseIncId);
+    showToast("Incident closed! Verdict synced to Sentinel & IR Report saved to Turso.");
+    setTimeout(loadIncidents, 4000);
+  } catch (e) { showToast(e.message, true); }
+}
+
 async function promptStageTransition(incId, targetStage) {
   const inc = incidentsCache.find(i => i.incident_id === incId);
   if (!inc) return;
+  if (targetStage === "Resolution") {
+    pendingCloseIncId = incId;
+    document.getElementById("cv-ticket-label").textContent = `${inc.ticket_number} — ${inc.title}`;
+    document.getElementById("cv-comment").value = "";
+    document.getElementById("close-verdict-modal").classList.remove("hidden");
+    return;
+  }
   const justification = prompt(`Enter justification to move ${inc.ticket_number} to ${targetStage} (min 5 chars):`);
   if (!justification || justification.trim().length < 5) return;
   try {
@@ -1544,7 +1592,7 @@ async function promptStageTransition(incId, targetStage) {
     });
     inc.ir_stage = targetStage;
     selectIncident(incId);
-    showToast(`Moved to ${targetStage} (syncing to Sentinel in background)`);
+    showToast(`Moved to ${targetStage}`);
     setTimeout(loadIncidents, 4000);
   } catch (e) { showToast(e.message, true); }
 }
@@ -2910,13 +2958,28 @@ async function downloadIncidentPdfReport(incId) {
     showToast("Compiling PDF IR Report...");
     const d = await safeJsonFetch(`/api/incidents/${incId}/report-data`);
     const inc = d.incident || {};
+    const m = d.metrics || {};
     const entities = d.entities || [];
     const notes = d.work_notes || [];
-    const sb = d.sandbox_jobs || [];
     const timeline = d.evidence_timeline || [];
-    const mitre = inc.mitre_tactics_list || [];
+    const parsedAi = parseMarkdownReportToStructured(inc.ai_analysis || "");
+    const mitre = inc.mitre_tactics_list || (parsedAi ? parsedAi.tactics : []);
 
-    const win = window.open("", "_blank", "width=980,height=800");
+    const fmtMin = v => (v === null || v === undefined ? "--" : `${v} min`);
+
+    const aiRenderedHtml = parsedAi ? `
+      <div class="ai-rendered">
+        <div style="margin-bottom:8px;">
+          <span class="verdict-pill">${escapeHtml(parsedAi.verdict)}</span>
+          <span class="conf-pill">${escapeHtml(parsedAi.confidence)} Confidence</span>
+        </div>
+        <div style="margin-bottom:8px;"><strong>Executive Summary:</strong> ${escapeHtml(parsedAi.summary)}</div>
+        ${parsedAi.trend ? `<div style="margin-bottom:8px; color:#b45309;"><strong>Previous Occurrences &amp; Trend:</strong> ${escapeHtml(parsedAi.trend)}</div>` : ""}
+        ${parsedAi.steps?.length ? `<div><strong>Containment &amp; Eradication Playbook:</strong><ol style="margin:4px 0 0 18px; padding:0;">${parsedAi.steps.map(s => `<li>${escapeHtml(s)}</li>`).join("")}</ol></div>` : ""}
+        ${parsedAi.kql ? `<pre style="margin-top:8px; background:#0f172a; color:#6ee7b7; padding:8px; border-radius:4px; font-size:10px; overflow-x:auto;">${escapeHtml(parsedAi.kql)}</pre>` : ""}
+      </div>` : `<div class="ai-rendered">${escapeHtml(inc.ai_analysis || "No AI triage report recorded.")}</div>`;
+
+    const win = window.open("", "_blank", "width=980,height=840");
     if (!win) return showToast("Popup blocked — allow popups for PDF export.", true);
 
     const html = `<!DOCTYPE html>
@@ -2926,122 +2989,130 @@ async function downloadIncidentPdfReport(incId) {
   <title>IR Report - ${escapeHtml(inc.ticket_number || incId)}</title>
   <style>
     * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
-    body { margin: 0; padding: 28px; color: #0f172a; background: #fff; font-size: 12px; line-height: 1.5; }
-    .header { border-bottom: 3px solid #0891b2; padding-bottom: 14px; margin-bottom: 18px; display: flex; justify-content: space-between; align-items: flex-end; }
-    .brand { font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: #0891b2; font-weight: 700; }
-    h1 { margin: 4px 0 2px; font-size: 20px; color: #0f172a; }
-    h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.8px; color: #0e7490; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; margin: 20px 0 10px; }
+    body { margin: 0; color: #0f172a; background: #fff; font-size: 12px; line-height: 1.5; }
+    .cover {
+      background: #000000 !important;
+      color: #ffffff !important;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+      min-height: 92vh;
+      display: flex; flex-direction: column; justify-content: center; align-items: center;
+      text-align: center; padding: 60px 40px; page-break-after: always;
+    }
+    .cover img { width: 320px; max-width: 80%; height: auto; margin-bottom: 28px; }
+    .cover-tag { font-size: 12px; letter-spacing: 3px; text-transform: uppercase; color: #22d3ee; font-weight: 700; margin-bottom: 10px; }
+    .cover-id { font-size: 28px; font-weight: 800; color: #f8fafc; margin-bottom: 10px; }
+    .cover-title { font-size: 18px; color: #cbd5e1; max-width: 680px; margin-bottom: 28px; }
+    .cover-meta { font-size: 11px; color: #94a3b8; border-top: 1px solid #334155; padding-top: 14px; }
+    .page { padding: 28px; }
+    h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.8px; color: #0e7490; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; margin: 18px 0 10px; }
     .meta-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px; }
-    .meta-label { font-size: 10px; text-transform: uppercase; color: #64748b; font-weight: 600; }
-    .meta-val { font-size: 12px; font-weight: 700; color: #0f172a; margin-top: 2px; }
+    .kpi-label { font-size: 10px; text-transform: uppercase; color: #64748b; font-weight: 600; }
+    .kpi-val { font-size: 13px; font-weight: 700; color: #0f172a; margin-top: 2px; }
     table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 11px; }
     th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; vertical-align: top; }
     th { background: #f1f5f9; font-weight: 700; color: #334155; }
     .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 700; background: #e0f2fe; color: #0369a1; margin-right: 4px; }
     .susp { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; background: #fee2e2; color: #991b1b; }
-    .ai-box { background: #f8fafc; border-left: 4px solid #6366f1; padding: 10px 12px; white-space: pre-wrap; font-size: 11px; border-radius: 4px; }
+    .verdict-pill { display: inline-block; padding: 2px 10px; border-radius: 999px; background: #ffe4e6; color: #9f1239; font-weight: 700; font-size: 11px; margin-right: 6px; }
+    .conf-pill { display: inline-block; padding: 2px 10px; border-radius: 999px; background: #e0e7ff; color: #3730a3; font-weight: 600; font-size: 11px; }
+    .ai-rendered { background: #f8fafc; border-left: 4px solid #6366f1; padding: 12px; border-radius: 6px; font-size: 11px; }
     .note-card { border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px; margin-bottom: 10px; page-break-inside: avoid; }
     .note-img { max-width: 100%; max-height: 360px; margin-top: 8px; border: 1px solid #cbd5e1; border-radius: 4px; }
-    .footer { margin-top: 28px; padding-top: 10px; border-top: 1px solid #cbd5e1; font-size: 10px; color: #64748b; display: flex; justify-content: space-between; }
-    @media print { body { padding: 12px; } .no-print { display: none; } }
+    .footer { margin-top: 24px; padding-top: 10px; border-top: 1px solid #cbd5e1; font-size: 10px; color: #64748b; display: flex; justify-content: space-between; }
+    @media print { .no-print { display: none; } .page { padding: 16px; } }
   </style>
 </head>
 <body>
-  <div class="no-print" style="margin-bottom:14px; text-align:right;">
+  <div class="no-print" style="padding:10px 20px; background:#0f172a; text-align:right;">
     <button onclick="window.print()" style="padding:8px 16px; background:#0891b2; color:#fff; border:none; border-radius:6px; font-weight:600; cursor:pointer;">Print / Save as PDF</button>
   </div>
 
-  <div class="header">
-    <div>
-      <div class="brand">MKRYPT • IRNext Incident Response Closure Report</div>
-      <h1>${escapeHtml(inc.ticket_number || "INC")} — ${escapeHtml(inc.title || "Security Incident")}</h1>
-      <div style="font-size:11px; color:#64748b;">Incident ID: ${escapeHtml(inc.incident_id || "")}</div>
+  <!-- PAGE 1: BLACK COVER PAGE WITH LOGO -->
+  <div class="cover">
+    <img src="https://raw.githubusercontent.com/mohankrishna06/CyberNotes/main/MKR.png" alt="MKRYPT Logo" />
+    <div class="cover-tag">Incident Response (IR) Report</div>
+    <div class="cover-id">${escapeHtml(inc.ticket_number || incId)}</div>
+    <div class="cover-title">${escapeHtml(inc.title || "Security Incident")}</div>
+    <div class="cover-meta">
+      Severity: ${escapeHtml(inc.severity || "Medium")} &nbsp;•&nbsp;
+      Human Verdict: ${escapeHtml(inc.human_verdict || "Pending")} &nbsp;•&nbsp;
+      Generated: ${escapeHtml(d.generated_at_utc)}
     </div>
-    <div style="text-align:right; font-size:11px; color:#475569;">
-      <div><strong>Generated:</strong> ${escapeHtml(d.generated_at_utc)}</div>
-      <div><strong>SLA Target:</strong> ${escapeHtml(inc.sla_minutes || 60)} mins</div>
+  </div>
+
+  <div class="page">
+    <h2>1. Key IR Metrics (SLA &amp; Response Times)</h2>
+    <div class="meta-grid">
+      <div><div class="kpi-label">MTTA (Ack)</div><div class="kpi-val">${fmtMin(m.mtta_mins)}</div></div>
+      <div><div class="kpi-label">MTT-Triage</div><div class="kpi-val">${fmtMin(m.mtt_triage_mins)}</div></div>
+      <div><div class="kpi-label">MTTC (Contain)</div><div class="kpi-val">${fmtMin(m.mttc_mins)}</div></div>
+      <div><div class="kpi-label">MTTR (Resolve)</div><div class="kpi-val">${fmtMin(m.mttr_mins)} / SLA ${fmtMin(m.sla_target_mins)}</div></div>
+    </div>
+
+    <h2>2. IR Lifecycle Timeline (UTC)</h2>
+    <table>
+      <thead><tr><th>Acknowledgement</th><th>Triage</th><th>Containment</th><th>Eradication</th><th>Recovery</th><th>Resolution</th></tr></thead>
+      <tbody><tr>
+        <td>${escapeHtml(inc.acknowledged_utc || "-")}</td>
+        <td>${escapeHtml(inc.triaged_utc || "-")}</td>
+        <td>${escapeHtml(inc.contained_utc || "-")}</td>
+        <td>${escapeHtml(inc.eradicated_utc || "-")}</td>
+        <td>${escapeHtml(inc.recovered_utc || "-")}</td>
+        <td>${escapeHtml(inc.resolved_utc || "-")}</td>
+      </tr></tbody>
+    </table>
+
+    <h2>3. AI Triage &amp; Executive Verdict (Rendered)</h2>
+    ${aiRenderedHtml}
+
+    <h2>4. Suspicious Event Timeline (Smart Mode Evidence: ${timeline.length})</h2>
+    <table>
+      <thead><tr><th style="width:155px;">Event Time (UTC)</th><th style="width:85px;">Flag</th><th>Explanation</th><th style="width:110px;">Captured By</th></tr></thead>
+      <tbody>
+        ${timeline.map(ev => `<tr>
+          <td>${escapeHtml(ev.event_time_utc || "-")}</td>
+          <td><span class="susp">${escapeHtml(ev.pattern_label || "SUSP")} (${escapeHtml(ev.severity || "high")})</span></td>
+          <td>${escapeHtml(ev.explanation || "")}</td>
+          <td>${escapeHtml(ev.created_by || "-")}</td>
+        </tr>`).join("") || `<tr><td colspan="4" style="color:#64748b;">No Smart Mode SUSP events captured.</td></tr>`}
+      </tbody>
+    </table>
+
+    <h2>5. MITRE ATT&amp;CK &amp; Extracted Entities</h2>
+    <div style="margin-bottom:8px;">
+      ${mitre.length ? mitre.map(t => `<span class="badge">${escapeHtml(t)}</span>`).join("") : "<span style='color:#64748b;'>No MITRE tactics mapped.</span>"}
+    </div>
+    <table>
+      <thead><tr><th style="width:140px;">Entity Kind</th><th>Value</th></tr></thead>
+      <tbody>
+        ${entities.map(e => `<tr><td>${escapeHtml(e.kind)}</td><td>${escapeHtml(e.value)}</td></tr>`).join("") || `<tr><td colspan="2" style="color:#64748b;">No entities extracted.</td></tr>`}
+      </tbody>
+    </table>
+
+    <h2>6. Work Notes &amp; Attached Evidence Screenshots (${notes.length})</h2>
+    ${notes.map(n => `
+      <div class="note-card">
+        <div style="display:flex; justify-content:space-between; font-size:11px; margin-bottom:4px;">
+          <strong>${escapeHtml(n.author)}</strong>
+          <span style="color:#64748b;">${escapeHtml(n.created_at || "")}</span>
+        </div>
+        <div>${escapeHtml(n.note)}</div>
+        ${n.attachment_data ? `<img class="note-img" src="${n.attachment_data}" alt="KQL Evidence Screenshot" />` : ""}
+      </div>`).join("") || `<div style="color:#64748b;">No work notes recorded.</div>`}
+
+    <div class="footer">
+      <span>Final Verdict: ${escapeHtml(inc.human_verdict || "Pending")} • Conclusion: ${escapeHtml(inc.last_justification || "N/A")}</span>
+      <span>MKRYPT IRNext SOC Platform • Audit Export</span>
     </div>
   </div>
-
-  <div class="meta-grid">
-    <div><div class="meta-label">Severity</div><div class="meta-val">${escapeHtml(inc.severity || "Medium")}</div></div>
-    <div><div class="meta-label">Current Stage</div><div class="meta-val">${escapeHtml(inc.current_stage || "Resolution")}</div></div>
-    <div><div class="meta-label">Assignee</div><div class="meta-val">${escapeHtml(inc.assignee || "Unassigned")}</div></div>
-    <div><div class="meta-label">AI / Human Verdict</div><div class="meta-val">${escapeHtml(inc.ai_verdict || "N/A")} / ${escapeHtml(inc.human_verdict || "Pending")}</div></div>
-  </div>
-
-  <h2>1. IR Lifecycle Timeline (UTC)</h2>
-  <table>
-    <thead><tr><th>Created</th><th>Assigned</th><th>Acknowledged</th><th>Contained</th><th>Eradicated</th><th>Resolved</th></tr></thead>
-    <tbody><tr>
-      <td>${escapeHtml(inc.created_utc || "-")}</td>
-      <td>${escapeHtml(inc.assigned_utc || "-")}</td>
-      <td>${escapeHtml(inc.acknowledged_utc || "-")}</td>
-      <td>${escapeHtml(inc.contained_utc || "-")}</td>
-      <td>${escapeHtml(inc.eradicated_utc || "-")}</td>
-      <td>${escapeHtml(inc.resolved_utc || "-")}</td>
-    </tr></tbody>
-  </table>
-
-  <h2>2. Suspicious Event Timeline (Smart Mode Evidence: ${timeline.length})</h2>
-  <table>
-    <thead><tr><th style="width:155px;">Event Time (UTC)</th><th style="width:85px;">Flag</th><th>Explanation</th><th style="width:110px;">Captured By</th></tr></thead>
-    <tbody>
-      ${timeline.map(ev => `<tr>
-        <td>${escapeHtml(ev.event_time_utc || "-")}</td>
-        <td><span class="susp">${escapeHtml(ev.pattern_label || "SUSP")} (${escapeHtml(ev.severity || "high")})</span></td>
-        <td>${escapeHtml(ev.explanation || "")}</td>
-        <td>${escapeHtml(ev.created_by || "-")}</td>
-      </tr>`).join("") || `<tr><td colspan="4" style="color:#64748b;">No Smart Mode SUSP events captured.</td></tr>`}
-    </tbody>
-  </table>
-
-  <h2>3. MITRE ATT&amp;CK &amp; Extracted Entities</h2>
-  <div style="margin-bottom:8px;">
-    ${mitre.length ? mitre.map(t => `<span class="badge">${escapeHtml(t)}</span>`).join("") : "<span style='color:#64748b;'>No MITRE tactics mapped.</span>"}
-  </div>
-  <table>
-    <thead><tr><th style="width:140px;">Entity Kind</th><th>Value</th></tr></thead>
-    <tbody>
-      ${entities.map(e => `<tr><td>${escapeHtml(e.kind)}</td><td>${escapeHtml(e.value)}</td></tr>`).join("") || `<tr><td colspan="2" style="color:#64748b;">No entities extracted.</td></tr>`}
-    </tbody>
-  </table>
-
-  <h2>4. AI Triage &amp; Executive Analysis</h2>
-  <div class="ai-box">${escapeHtml(inc.ai_analysis || "No AI triage report recorded.")}</div>
-
-  <h2>5. Hybrid Analysis Sandbox Detonations</h2>
-  <table>
-    <thead><tr><th>Artifact</th><th>Verdict</th><th>Score</th><th>SHA-256</th></tr></thead>
-    <tbody>
-      ${sb.map(s => `<tr><td>${escapeHtml(s.artifact_value)}</td><td>${escapeHtml(s.verdict || "N/A")}</td><td>${s.threat_score ?? "-"}/100</td><td style="font-size:10px; word-break:break-all;">${escapeHtml(s.sha256 || "-")}</td></tr>`).join("") || `<tr><td colspan="4" style="color:#64748b;">No sandbox detonations linked.</td></tr>`}
-    </tbody>
-  </table>
-
-  <h2>6. Work Notes &amp; Attached Evidence Screenshots (${notes.length})</h2>
-  ${notes.map(n => `
-    <div class="note-card">
-      <div style="display:flex; justify-content:space-between; font-size:11px; margin-bottom:4px;">
-        <strong>${escapeHtml(n.author)}</strong>
-        <span style="color:#64748b;">${escapeHtml(n.created_at || "")}</span>
-      </div>
-      <div>${escapeHtml(n.note)}</div>
-      ${n.attachment_data ? `<img class="note-img" src="${n.attachment_data}" alt="KQL Evidence Screenshot" />` : ""}
-    </div>`).join("") || `<div style="color:#64748b;">No work notes recorded.</div>`}
-
-  <div class="footer">
-    <span>Closure Justification: ${escapeHtml(inc.last_justification || "N/A")}</span>
-    <span>MKRYPT IRNext SOC Platform • Audit Export</span>
-  </div>
-  <script>window.onload = () => setTimeout(() => window.print(), 400);<\/script>
+  <script>window.onload = () => setTimeout(() => window.print(), 450);<\/script>
 </body>
 </html>`;
     win.document.open();
     win.document.write(html);
     win.document.close();
-  } catch (e) {
-    showToast(e.message, true);
-  }
+  } catch (e) { showToast(e.message, true); }
 }
 
   </script>
@@ -3186,6 +3257,46 @@ async function downloadIncidentPdfReport(incId) {
     <button type="button" onclick="attachSmartModeEvidence()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white">Save Evidence</button>
   </div>
   <div id="sm-table-container" class="flex-1 bg-[#0b1221] border border-slate-800 rounded-xl overflow-auto"></div>
+</div>
+
+<!-- CLOSURE HUMAN VERDICT MODAL -->
+<div id="close-verdict-modal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+  <div class="w-full max-w-md bg-[#0b1221] border border-indigo-500/50 rounded-2xl shadow-2xl overflow-hidden">
+    <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+      <div>
+        <div class="text-xs font-bold text-white uppercase tracking-wider">Close Incident &amp; Sync Verdict</div>
+        <div id="cv-ticket-label" class="text-[10px] font-mono text-cyan-400"></div>
+      </div>
+      <button type="button" onclick="closeVerdictModal()" class="text-slate-400 hover:text-white text-sm">✕</button>
+    </div>
+    <div class="p-5 space-y-3.5 text-xs">
+      <div class="space-y-1">
+        <label class="text-[10px] font-mono uppercase text-slate-400">Human Verdict (Sentinel Classification)</label>
+        <select id="cv-classification" class="w-full bg-[#070b14] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-cyan-500">
+          <option value="TruePositive">True Positive (Confirmed Threat)</option>
+          <option value="BenignPositive">Benign Positive (Authorized / Expected)</option>
+          <option value="FalsePositive">False Positive (Noise / Rule Error)</option>
+        </select>
+      </div>
+      <div class="space-y-1">
+        <label class="text-[10px] font-mono uppercase text-slate-400">Classification Reason</label>
+        <select id="cv-reason" class="w-full bg-[#070b14] border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 outline-none focus:border-cyan-500">
+          <option value="SuspiciousActivity">Suspicious Activity</option>
+          <option value="IncorrectAlertLogic">Incorrect Alert Logic</option>
+          <option value="InaccurateData">Inaccurate Data</option>
+        </select>
+      </div>
+      <div class="space-y-1">
+        <label class="text-[10px] font-mono uppercase text-slate-400">Conclusion Comment (Synced to Sentinel + Saved in Turso)</label>
+        <textarea id="cv-comment" rows="3" placeholder="Summarize root cause, containment, and closure conclusion..."
+          class="w-full bg-[#070b14] border border-slate-700 rounded-lg p-2.5 text-xs text-white outline-none focus:border-cyan-500 resize-none"></textarea>
+      </div>
+      <div class="flex justify-end gap-2 pt-1">
+        <button type="button" onclick="closeVerdictModal()" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs">Cancel</button>
+        <button type="button" onclick="submitClosureVerdict()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">Close &amp; Save IR Report</button>
+      </div>
+    </div>
+  </div>
 </div>
 
 </body>
