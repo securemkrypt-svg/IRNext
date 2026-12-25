@@ -102,6 +102,7 @@
   <script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
   <script src="https://unpkg.com/globe.gl@2.35.0/dist/globe.gl.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
 </head>
 <body class="bg-slate-950 text-slate-100 h-screen overflow-hidden flex font-sans">
 
@@ -2749,6 +2750,185 @@ async function loadThreatMap() {
   }
   draw();
 })();
+
+async function attachSmartModeEvidence() {
+  const incId = document.getElementById("sm-alert-select")?.value;
+  const note = document.getElementById("sm-evidence-note").value.trim();
+  if (!incId) return showToast("Select an active alert first (required).", true);
+
+  const rows = kqlLastResult.rows || [];
+  const items = Object.entries(kqlFlagsMap).map(([idxStr, flag]) => {
+    const r = rows[Number(idxStr)] || {};
+    const ts = r.TimeGenerated || r.Timestamp || r.Time || r.created_utc || null;
+    return {
+      event_time_utc: ts,
+      severity: flag.severity || "high",
+      pattern_label: "SUSP",
+      explanation: flag.reason || "Suspicious pattern detected",
+      row_data: r,
+    };
+  });
+
+  try {
+    await safeJsonFetch(`/api/incidents/${incId}/evidence-timeline`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        incident_id: incId,
+        kql_query: document.getElementById("kql-editor").value.trim(),
+        ai_summary: document.getElementById("sm-ai-summary")?.textContent || "",
+        author: "Mohan Krishna",
+        note: note || "Flagged SUSP rows captured from Smart Mode",
+        attachment_data: smCapturedDataUrl || null,
+        items,
+      }),
+    });
+    document.getElementById("sm-evidence-note").value = "";
+    document.getElementById("sm-evidence-box").classList.add("hidden");
+    showToast(`Saved ${items.length} SUSP event(s) to Timeline & Work Notes!`);
+  } catch (e) {
+    showToast(e.message, true);
+  }
+}
+
+async function downloadIncidentPdfReport(incId) {
+  try {
+    showToast("Compiling PDF IR Report...");
+    const d = await safeJsonFetch(`/api/incidents/${incId}/report-data`);
+    const inc = d.incident || {};
+    const entities = d.entities || [];
+    const notes = d.work_notes || [];
+    const sb = d.sandbox_jobs || [];
+    const timeline = d.evidence_timeline || [];
+    const mitre = inc.mitre_tactics_list || [];
+
+    const win = window.open("", "_blank", "width=980,height=800");
+    if (!win) return showToast("Popup blocked — allow popups for PDF export.", true);
+
+    const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <title>IR Report - ${escapeHtml(inc.ticket_number || incId)}</title>
+  <style>
+    * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
+    body { margin: 0; padding: 28px; color: #0f172a; background: #fff; font-size: 12px; line-height: 1.5; }
+    .header { border-bottom: 3px solid #0891b2; padding-bottom: 14px; margin-bottom: 18px; display: flex; justify-content: space-between; align-items: flex-end; }
+    .brand { font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: #0891b2; font-weight: 700; }
+    h1 { margin: 4px 0 2px; font-size: 20px; color: #0f172a; }
+    h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.8px; color: #0e7490; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; margin: 20px 0 10px; }
+    .meta-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px; }
+    .meta-label { font-size: 10px; text-transform: uppercase; color: #64748b; font-weight: 600; }
+    .meta-val { font-size: 12px; font-weight: 700; color: #0f172a; margin-top: 2px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 11px; }
+    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; vertical-align: top; }
+    th { background: #f1f5f9; font-weight: 700; color: #334155; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 700; background: #e0f2fe; color: #0369a1; margin-right: 4px; }
+    .susp { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; background: #fee2e2; color: #991b1b; }
+    .ai-box { background: #f8fafc; border-left: 4px solid #6366f1; padding: 10px 12px; white-space: pre-wrap; font-size: 11px; border-radius: 4px; }
+    .note-card { border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px; margin-bottom: 10px; page-break-inside: avoid; }
+    .note-img { max-width: 100%; max-height: 360px; margin-top: 8px; border: 1px solid #cbd5e1; border-radius: 4px; }
+    .footer { margin-top: 28px; padding-top: 10px; border-top: 1px solid #cbd5e1; font-size: 10px; color: #64748b; display: flex; justify-content: space-between; }
+    @media print { body { padding: 12px; } .no-print { display: none; } }
+  </style>
+</head>
+<body>
+  <div class="no-print" style="margin-bottom:14px; text-align:right;">
+    <button onclick="window.print()" style="padding:8px 16px; background:#0891b2; color:#fff; border:none; border-radius:6px; font-weight:600; cursor:pointer;">Print / Save as PDF</button>
+  </div>
+
+  <div class="header">
+    <div>
+      <div class="brand">MKRYPT • IRNext Incident Response Closure Report</div>
+      <h1>${escapeHtml(inc.ticket_number || "INC")} — ${escapeHtml(inc.title || "Security Incident")}</h1>
+      <div style="font-size:11px; color:#64748b;">Incident ID: ${escapeHtml(inc.incident_id || "")}</div>
+    </div>
+    <div style="text-align:right; font-size:11px; color:#475569;">
+      <div><strong>Generated:</strong> ${escapeHtml(d.generated_at_utc)}</div>
+      <div><strong>SLA Target:</strong> ${escapeHtml(inc.sla_minutes || 60)} mins</div>
+    </div>
+  </div>
+
+  <div class="meta-grid">
+    <div><div class="meta-label">Severity</div><div class="meta-val">${escapeHtml(inc.severity || "Medium")}</div></div>
+    <div><div class="meta-label">Current Stage</div><div class="meta-val">${escapeHtml(inc.current_stage || "Resolution")}</div></div>
+    <div><div class="meta-label">Assignee</div><div class="meta-val">${escapeHtml(inc.assignee || "Unassigned")}</div></div>
+    <div><div class="meta-label">AI / Human Verdict</div><div class="meta-val">${escapeHtml(inc.ai_verdict || "N/A")} / ${escapeHtml(inc.human_verdict || "Pending")}</div></div>
+  </div>
+
+  <h2>1. IR Lifecycle Timeline (UTC)</h2>
+  <table>
+    <thead><tr><th>Created</th><th>Assigned</th><th>Acknowledged</th><th>Contained</th><th>Eradicated</th><th>Resolved</th></tr></thead>
+    <tbody><tr>
+      <td>${escapeHtml(inc.created_utc || "-")}</td>
+      <td>${escapeHtml(inc.assigned_utc || "-")}</td>
+      <td>${escapeHtml(inc.acknowledged_utc || "-")}</td>
+      <td>${escapeHtml(inc.contained_utc || "-")}</td>
+      <td>${escapeHtml(inc.eradicated_utc || "-")}</td>
+      <td>${escapeHtml(inc.resolved_utc || "-")}</td>
+    </tr></tbody>
+  </table>
+
+  <h2>2. Suspicious Event Timeline (Smart Mode Evidence: ${timeline.length})</h2>
+  <table>
+    <thead><tr><th style="width:155px;">Event Time (UTC)</th><th style="width:85px;">Flag</th><th>Explanation</th><th style="width:110px;">Captured By</th></tr></thead>
+    <tbody>
+      ${timeline.map(ev => `<tr>
+        <td>${escapeHtml(ev.event_time_utc || "-")}</td>
+        <td><span class="susp">${escapeHtml(ev.pattern_label || "SUSP")} (${escapeHtml(ev.severity || "high")})</span></td>
+        <td>${escapeHtml(ev.explanation || "")}</td>
+        <td>${escapeHtml(ev.created_by || "-")}</td>
+      </tr>`).join("") || `<tr><td colspan="4" style="color:#64748b;">No Smart Mode SUSP events captured.</td></tr>`}
+    </tbody>
+  </table>
+
+  <h2>3. MITRE ATT&amp;CK &amp; Extracted Entities</h2>
+  <div style="margin-bottom:8px;">
+    ${mitre.length ? mitre.map(t => `<span class="badge">${escapeHtml(t)}</span>`).join("") : "<span style='color:#64748b;'>No MITRE tactics mapped.</span>"}
+  </div>
+  <table>
+    <thead><tr><th style="width:140px;">Entity Kind</th><th>Value</th></tr></thead>
+    <tbody>
+      ${entities.map(e => `<tr><td>${escapeHtml(e.kind)}</td><td>${escapeHtml(e.value)}</td></tr>`).join("") || `<tr><td colspan="2" style="color:#64748b;">No entities extracted.</td></tr>`}
+    </tbody>
+  </table>
+
+  <h2>4. AI Triage &amp; Executive Analysis</h2>
+  <div class="ai-box">${escapeHtml(inc.ai_analysis || "No AI triage report recorded.")}</div>
+
+  <h2>5. Hybrid Analysis Sandbox Detonations</h2>
+  <table>
+    <thead><tr><th>Artifact</th><th>Verdict</th><th>Score</th><th>SHA-256</th></tr></thead>
+    <tbody>
+      ${sb.map(s => `<tr><td>${escapeHtml(s.artifact_value)}</td><td>${escapeHtml(s.verdict || "N/A")}</td><td>${s.threat_score ?? "-"}/100</td><td style="font-size:10px; word-break:break-all;">${escapeHtml(s.sha256 || "-")}</td></tr>`).join("") || `<tr><td colspan="4" style="color:#64748b;">No sandbox detonations linked.</td></tr>`}
+    </tbody>
+  </table>
+
+  <h2>6. Work Notes &amp; Attached Evidence Screenshots (${notes.length})</h2>
+  ${notes.map(n => `
+    <div class="note-card">
+      <div style="display:flex; justify-content:space-between; font-size:11px; margin-bottom:4px;">
+        <strong>${escapeHtml(n.author)}</strong>
+        <span style="color:#64748b;">${escapeHtml(n.created_at || "")}</span>
+      </div>
+      <div>${escapeHtml(n.note)}</div>
+      ${n.attachment_data ? `<img class="note-img" src="${n.attachment_data}" alt="KQL Evidence Screenshot" />` : ""}
+    </div>`).join("") || `<div style="color:#64748b;">No work notes recorded.</div>`}
+
+  <div class="footer">
+    <span>Closure Justification: ${escapeHtml(inc.last_justification || "N/A")}</span>
+    <span>MKRYPT IRNext SOC Platform • Audit Export</span>
+  </div>
+  <script>window.onload = () => setTimeout(() => window.print(), 400);<\/script>
+</body>
+</html>`;
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+  } catch (e) {
+    showToast(e.message, true);
+  }
+}
 
   </script>
 <!-- FEEDBACK FLOATING BUTTON & OVERLAY (BOTTOM RIGHT) -->

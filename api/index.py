@@ -213,6 +213,7 @@ async def ensure_db():
         ("INSERT OR IGNORE INTO analysts (id, name, role, email) VALUES (?, ?, ?, ?)", ["bin", "T1-Triage-Bin", "Unassigned Queue", "soc-queue@mkrypt.local"]),
         ("INSERT OR IGNORE INTO analysts (id, name, role, email) VALUES (?, ?, ?, ?)", ["mohan", "Mohan Krishna", "Senior Threat Detection Engineer", "mohan@mkrypt.local"]),
         ("INSERT OR IGNORE INTO analysts (id, name, role, email) VALUES (?, ?, ?, ?)", ["analyst1", "Tier-1 SOC Analyst", "Incident Responder", "t1-soc@mkrypt.local"]),
+        ("CREATE TABLE IF NOT EXISTS evidence_timeline (id TEXT PRIMARY KEY, incident_id TEXT NOT NULL, event_time_utc TEXT, kql_query TEXT, pattern_label TEXT, severity TEXT, explanation TEXT, row_snapshot_json TEXT, ai_summary TEXT, created_by TEXT DEFAULT 'Mohan Krishna', created_at TEXT NOT NULL)", None),
     ])
     for alter_sql in (
         "ALTER TABLE ticket_state ADD COLUMN snow_state TEXT DEFAULT 'New'",
@@ -222,6 +223,7 @@ async def ensure_db():
         "ALTER TABLE work_notes ADD COLUMN sync_error TEXT",
         "ALTER TABLE ir_lifecycle ADD COLUMN mitre_tactics TEXT",
         "ALTER TABLE ir_lifecycle ADD COLUMN human_verdict TEXT",
+        "ALTER TABLE work_notes ADD COLUMN attachment_data TEXT",
     ):
         try:
             await turso_exec(alter_sql)
@@ -386,6 +388,7 @@ class StageTransitionRequest(BaseModel):
 class WorkNoteRequest(BaseModel):
     author: str = "SOC Analyst"
     note: str
+    attachment_data: Optional[str] = None
 
 class SandboxSubmitRequest(BaseModel):
     incident_id: Optional[str] = None
@@ -695,11 +698,11 @@ async def add_nonblocking_work_note(incident_id: str, body: WorkNoteRequest, bac
     now_iso = datetime.now(timezone.utc).isoformat()
     # Save instantly to Turso with synced_to_sentinel = 0 (pending)
     await turso_exec(
-        "INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, sync_error, created_at) VALUES (?, ?, ?, ?, 0, NULL, ?)",
-        [comment_id, incident_id, body.author, body.note, now_iso],
+        "INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, sync_error, created_at, attachment_data) VALUES (?, ?, ?, ?, 0, NULL, ?, ?)",
+        [comment_id, incident_id, body.author, body.note, now_iso, body.attachment_data],
     )
-    # Push to Sentinel asynchronously in background so analyst UI never hangs
     background_tasks.add_task(_bg_sync_sentinel_comment, incident_id, comment_id, body.author, body.note)
+    background_tasks.add_task(_bg_learn_from_case, incident_id)
     return {
         "id": comment_id,
         "incident_id": incident_id,
@@ -707,8 +710,8 @@ async def add_nonblocking_work_note(incident_id: str, body: WorkNoteRequest, bac
         "note": body.note,
         "synced_to_sentinel": 0,
         "created_at": now_iso,
+        "attachment_data": body.attachment_data,
     }
-
 
 @app.post("/api/incidents/{incident_id}/stage")
 async def transition_ir_stage(incident_id: str, body: StageTransitionRequest, background_tasks: BackgroundTasks):
@@ -1953,6 +1956,159 @@ async def get_learning_metrics():
             key=lambda x: (x["verified"], x["total"]),
             reverse=True,
         )[:12],
+    }
+
+class AnnotateKqlRequest(BaseModel):
+    incident_id: str
+    query: str = ""
+    rows: list[dict] = []
+
+class RowAnnotation(BaseModel):
+    row_index: int
+    severity: Literal["high", "medium"]
+    reason: str
+
+class AnnotateKqlResponse(BaseModel):
+    summary: str
+    recommended_verdict: Literal["True Positive", "Benign Positive", "False Positive", "Needs Investigation"]
+    flags: list[RowAnnotation]
+
+@app.post("/api/hunt/annotate-kql")
+async def annotate_kql_with_ai(body: AnnotateKqlRequest):
+    await ensure_db()
+    if not gemini_client:
+        raise HTTPException(status_code=500, detail="GEMINI_API_KEY missing")
+    if not body.rows:
+        return {"summary": "No rows to analyze.", "recommended_verdict": "Needs Investigation", "flags": []}
+
+    ir_rows, ent_rows, prior_susp = await turso_batch([
+        ("SELECT ticket_number, title, severity, ai_verdict, last_justification FROM ir_lifecycle WHERE incident_id = ? LIMIT 1", [body.incident_id]),
+        ("SELECT kind, value FROM incident_entities WHERE incident_id = ?", [body.incident_id]),
+        ("SELECT pattern_label, severity, explanation FROM evidence_timeline ORDER BY created_at DESC LIMIT 15", None),
+    ])
+    if not ir_rows:
+        raise HTTPException(status_code=404, detail="Selected incident not found in Turso DB.")
+
+    ir = ir_rows[0]
+    ents = ", ".join(f"{e['kind']}: {e['value']}" for e in ent_rows if e.get("value"))
+    inc_context = (
+        f"Incident: {ir.get('ticket_number')} - {ir.get('title')} (Severity: {ir.get('severity')}) | "
+        f"Entities: {ents or 'None'} | Prior AI Verdict: {ir.get('ai_verdict') or 'Pending'} | "
+        f"Prior Notes: {ir.get('last_justification') or 'None'}"
+    )
+    prior_susp_ctx = "\n".join(
+        f"- [{r['pattern_label']}/{r['severity']}] {r['explanation']}" for r in prior_susp
+    ) or "None yet."
+
+    indexed_sample = [{"idx": i, **r} for i, r in enumerate(body.rows[:80])]
+    prompt = (
+        f"You are a Senior SOC Analyst performing Smart Mode KQL correlation.\n"
+        f"Alert & RAG Context: {inc_context}\n"
+        f"Previously Learned SUSP Patterns (flag similar rows again):\n{prior_susp_ctx}\n"
+        f"KQL: {body.query}\n"
+        f"Rows (0-based idx): {json.dumps(indexed_sample)}\n\n"
+        f"Identify genuinely suspicious rows (matching incident IP/host, brute-force spikes like high 4625 counts, "
+        f"successful 4624 after failures, suspicious EventIDs, or patterns matching Previously Learned SUSP Patterns). "
+        f"Return 0-based `row_index`, `severity` ('high' or 'medium'), a crisp <=8 word `reason`, a short `summary`, and `recommended_verdict`."
+    )
+    try:
+        resp = await asyncio.wait_for(
+            asyncio.to_thread(
+                gemini_client.models.generate_content,
+                model="gemini-3.5-flash-lite",
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=AnnotateKqlResponse,
+                    temperature=0.1,
+                    max_output_tokens=900,
+                ),
+            ),
+            timeout=18.0,
+        )
+        return json.loads(resp.text)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"AI Smart Mode failed: {exc}")
+
+
+class TimelineEvidenceItem(BaseModel):
+    event_time_utc: Optional[str] = None
+    severity: Literal["high", "medium"] = "high"
+    pattern_label: str = "SUSP"
+    explanation: str
+    row_data: dict = {}
+
+class SaveTimelineEvidenceRequest(BaseModel):
+    incident_id: str
+    kql_query: str = ""
+    ai_summary: str = ""
+    author: str = "Mohan Krishna"
+    note: str = ""
+    attachment_data: Optional[str] = None
+    items: list[TimelineEvidenceItem] = []
+
+@app.post("/api/incidents/{incident_id}/evidence-timeline")
+async def save_evidence_timeline(incident_id: str, body: SaveTimelineEvidenceRequest, background_tasks: BackgroundTasks):
+    await ensure_db()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    stmts = []
+
+    for it in body.items:
+        eid = f"ev-{str(uuid.uuid4())[:8]}"
+        stmts.append((
+            """INSERT INTO evidence_timeline
+               (id, incident_id, event_time_utc, kql_query, pattern_label, severity, explanation, row_snapshot_json, ai_summary, created_by, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            [eid, incident_id, str(it.event_time_utc or now_iso), body.kql_query, it.pattern_label, it.severity, it.explanation, json.dumps(it.row_data), body.ai_summary, body.author, now_iso],
+        ))
+
+    comment_id = str(uuid.uuid4())
+    note_text = f"[Smart Mode Evidence · {len(body.items)} SUSP pattern(s)] {body.note or body.ai_summary}"
+    stmts.append((
+        "INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, sync_error, created_at, attachment_data) VALUES (?, ?, ?, ?, 0, NULL, ?, ?)",
+        [comment_id, incident_id, body.author, note_text, now_iso, body.attachment_data],
+    ))
+
+    await turso_batch(stmts)
+    background_tasks.add_task(_bg_sync_sentinel_comment, incident_id, comment_id, body.author, note_text)
+    background_tasks.add_task(_bg_learn_from_case, incident_id)
+    return {"saved_events": len(body.items), "comment_id": comment_id}
+
+
+@app.get("/api/incidents/{incident_id}/report-data")
+async def get_incident_report_data(incident_id: str):
+    await ensure_db()
+    ir_rows, ts_rows, ent_rows, note_rows, sb_rows, ev_rows = await turso_batch([
+        ("SELECT * FROM ir_lifecycle WHERE incident_id = ? LIMIT 1", [incident_id]),
+        ("SELECT * FROM ticket_state WHERE incident_id = ? LIMIT 1", [incident_id]),
+        ("SELECT kind, value FROM incident_entities WHERE incident_id = ?", [incident_id]),
+        ("SELECT author, note, synced_to_sentinel, created_at, attachment_data FROM work_notes WHERE incident_id = ? ORDER BY created_at ASC", [incident_id]),
+        ("SELECT artifact_type, artifact_value, verdict, threat_score, vx_family, sha256, report_url, updated_at FROM sandbox_jobs WHERE incident_id = ? ORDER BY updated_at DESC", [incident_id]),
+        ("SELECT event_time_utc, pattern_label, severity, explanation, row_snapshot_json, created_by FROM evidence_timeline WHERE incident_id = ? ORDER BY event_time_utc ASC", [incident_id]),
+    ])
+    if not ir_rows:
+        raise HTTPException(status_code=404, detail="Incident not found in Turso DB")
+
+    ir = ir_rows[0]
+    ts = ts_rows[0] if ts_rows else {}
+    mitre = []
+    try:
+        mitre = json.loads(ir.get("mitre_tactics") or "[]")
+    except Exception:
+        pass
+
+    return {
+        "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "incident": {
+            **ir,
+            "mitre_tactics_list": mitre,
+            "snow_state": ts.get("snow_state") or "Resolved",
+            "ai_analysis": ts.get("ai_analysis") or "",
+        },
+        "entities": ent_rows,
+        "work_notes": note_rows,
+        "sandbox_jobs": sb_rows,
+        "evidence_timeline": ev_rows,
     }
 
 # --- Localhost Frontend Serving ---
