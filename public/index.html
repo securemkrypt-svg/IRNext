@@ -532,7 +532,19 @@
         <input id="kql-prompt" type="text" placeholder="Describe hunt: e.g., Failed RDP logons grouped by IP last 24h" class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white" />
         <button type="button" onclick="generateKql()" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold">Generate KQL</button>
       </div>
-      <textarea id="kql-editor" rows="5" class="w-full bg-black border border-slate-800 rounded-lg p-3 font-mono text-xs text-emerald-300" placeholder="KQL query..."></textarea>
+      <!-- Line-Numbered KQL Editor -->
+      <div class="flex bg-black border border-slate-800 rounded-lg overflow-hidden focus-within:border-cyan-500/60">
+        <div id="kql-line-nums"
+          class="select-none py-3 px-2.5 text-right font-mono text-xs leading-5 text-slate-600 bg-[#05080f] border-r border-slate-800 min-w-[2.5rem] whitespace-pre overflow-hidden">1</div>
+        <textarea id="kql-editor" rows="6" spellcheck="false"
+          oninput="syncKqlLineNumbers(); lintKqlBestPractices();"
+          onscroll="document.getElementById('kql-line-nums').scrollTop = this.scrollTop;"
+          class="flex-1 bg-black p-3 font-mono text-xs leading-5 text-emerald-300 outline-none resize-y"
+          placeholder="SecurityEvent&#10;| where TimeGenerated > ago(24h)&#10;| summarize count() by Computer, EventID&#10;| take 100"></textarea>
+      </div>
+
+      <!-- Client-Side KQL Best-Practice Warning Banner (Soft warning, never blocks) -->
+      <div id="kql-lint-banner" class="hidden p-2.5 rounded-lg bg-amber-950/35 border border-amber-500/40 text-[11px] font-mono text-amber-200 space-y-1"></div>
       <div class="flex gap-2">
         <button type="button" onclick="runKqlEditor()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold">Run KQL</button>
         <input id="save-hunt-name" type="text" placeholder="Hunt Name..." class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs" />
@@ -1337,9 +1349,9 @@ function selectIncident(incId) {
             class="px-2.5 py-1.5 rounded-lg bg-emerald-600/30 hover:bg-emerald-600/50 border border-emerald-500/50 text-emerald-200 text-[11px] font-semibold">
             Pick Up
           </button>
-          <button type="button" onclick="promptAddAnalyst()"
-            class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-cyan-300 text-[11px] font-semibold" title="Register New Analyst">
-            + Analyst
+          <button type="button" onclick="openAnalystDrawer()"
+            class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-cyan-300 text-[11px] font-semibold">
+            Manage Analysts ▸
           </button>
         </div>
         <div class="flex items-center gap-2">
@@ -1349,14 +1361,21 @@ function selectIncident(incId) {
       </div>
     </div>
 
-    <!-- Previous Occurrences & RAG History -->
-    <div class="p-4 rounded-xl bg-[#070b14] border border-amber-500/30 space-y-2.5">
-      <div class="flex items-center justify-between">
-        <div class="text-[11px] font-mono font-bold uppercase tracking-wider text-amber-300">↻ Previous Occurrences &amp; RAG History</div>
-        <button type="button" onclick="loadPrevOccurrences('${inc.incident_id}')" class="text-[11px] font-mono text-amber-300 hover:underline">↻ Re-scan History</button>
-      </div>
-      <div id="rag-history-body" class="text-xs text-slate-400">Scanning prior incidents and semantic matches...</div>
+    <!-- Previous Occurrences & RAG History (Collapsible by default) -->
+<div class="rounded-xl bg-[#070b14] border border-amber-500/30 overflow-hidden">
+  <button type="button" onclick="toggleRagHistoryPanel()"
+    class="w-full px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-slate-900/50 transition">
+    <div class="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+      <span id="rag-chevron" class="text-amber-300">▸</span>
+      <span class="font-bold uppercase tracking-wider text-amber-300">↻ Previous Occurrences &amp; RAG</span>
+      <span id="rag-summary-pill" class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] text-slate-300">Scanning...</span>
     </div>
+    <span class="text-[10px] font-mono text-amber-300/90" id="rag-toggle-label">Expand ▾</span>
+  </button>
+  <div id="rag-history-body" class="hidden px-4 pb-4 pt-2 border-t border-slate-800/70 text-xs text-slate-400">
+    Scanning prior incidents and semantic matches...
+  </div>
+</div>
 
     <!-- Incident Response AI Report -->
     <div class="p-4 rounded-xl bg-[#0e1528] border border-indigo-500/30 space-y-3">
@@ -1416,6 +1435,24 @@ async function loadPrevOccurrences(incId) {
     });
     const rag = d.rag_similar_cases || [];
     const exact = d.exact_entity_matches || [];
+    const pill = document.getElementById("rag-summary-pill");
+    if (pill) {
+      if (!rag.length && !exact.length) {
+        pill.textContent = "No prior matches";
+      } else {
+        const topRag = rag[0];
+        const parts = [];
+        if (exact.length) parts.push(`${exact.length} Exact`);
+        if (topRag) {
+          const pct = Math.round((topRag.similarity || 0) * 100);
+          parts.push(`${pct}% Match · ${topRag.ai_verdict || "Pending"}`);
+        } else if (exact[0]?.ai_verdict) {
+          parts.push(`Verdict: ${exact[0].ai_verdict}`);
+        }
+        pill.textContent = parts.join(" • ");
+      }
+    }
+
     if (!rag.length && !exact.length) {
       el.innerHTML = `<span class="text-slate-500">No prior matching cases found.</span>`;
       return;
@@ -1538,6 +1575,8 @@ async function promptStageTransition(incId, targetStage) {
 
     switchView("hunt-kql");
     document.getElementById("kql-editor").value = hunt.query_text;
+    syncKqlLineNumbers();
+    lintKqlBestPractices();
     document.getElementById("save-hunt-name").value = hunt.name;
     await runKqlEditor();
     showToast(`Running saved hunt: ${hunt.name}`);
@@ -1602,6 +1641,8 @@ async function copySavedHunt(btn) {
       try {
         const d = await safeJsonFetch("/api/hunt/generate-kql", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: p }) });
         document.getElementById("kql-editor").value = d.kql;
+        syncKqlLineNumbers();
+        lintKqlBestPractices();
       } catch (e) { showToast(e.message, true); }
     }
 
@@ -1689,6 +1730,99 @@ async function runKqlEditor() {
   }
 }
 
+function syncKqlLineNumbers() {
+  const ed = document.getElementById("kql-editor");
+  const gutter = document.getElementById("kql-line-nums");
+  if (!ed || !gutter) return;
+  const count = (ed.value || "").split("\n").length;
+  gutter.textContent = Array.from({ length: Math.max(1, count) }, (_, i) => i + 1).join("\n");
+}
+
+function lintKqlBestPractices() {
+  const ed = document.getElementById("kql-editor");
+  const banner = document.getElementById("kql-lint-banner");
+  if (!ed || !banner) return;
+  const q = (ed.value || "").trim();
+  if (!q) {
+    banner.classList.add("hidden");
+    banner.innerHTML = "";
+    return;
+  }
+
+  const lower = q.toLowerCase();
+  const warnings = [];
+  if (!lower.includes("ago(") && !lower.includes("between(")) {
+    warnings.push("Missing time filter (e.g. `| where TimeGenerated > ago(24h)`) — query may scan excessive logs.");
+  }
+  if (!lower.includes("summarize") && !lower.includes("take ") && !lower.includes("limit ") && !lower.includes("top ")) {
+    warnings.push("No `summarize`, `take`, or `limit` found — add `| take 100` to keep results fast and avoid browser crashes.");
+  }
+  if (/^\s*search\s+\*/im.test(q) && !lower.includes("summarize")) {
+    warnings.push("`search *` scans every table — prefer targeting a specific table (e.g. `SecurityEvent` or `Syslog`).");
+  }
+  if (lower.includes("by ") && lower.includes("timegenerated") && !lower.includes("bin(")) {
+    warnings.push("Grouping by raw `TimeGenerated` prevents aggregation — use `bin(TimeGenerated, 1h)`.");
+  }
+
+  if (!warnings.length) {
+    banner.classList.add("hidden");
+    banner.innerHTML = "";
+    return;
+  }
+
+  banner.classList.remove("hidden");
+  banner.innerHTML = `<div class="font-bold text-amber-300">⚠ KQL Performance Tips (Query still runnable):</div>` +
+    warnings.map(w => `<div>• ${escapeHtml(w)}</div>`).join("");
+}
+
+function openAnalystDrawer() {
+  document.getElementById("analyst-drawer-backdrop").classList.remove("hidden");
+  document.getElementById("analyst-drawer").classList.remove("translate-x-full");
+  renderAnalystRosterInDrawer();
+}
+
+function closeAnalystDrawer() {
+  document.getElementById("analyst-drawer-backdrop").classList.add("hidden");
+  document.getElementById("analyst-drawer").classList.add("translate-x-full");
+}
+
+function renderAnalystRosterInDrawer() {
+  const countEl = document.getElementById("drw-analyst-count");
+  const listEl = document.getElementById("drw-analyst-list");
+  if (!listEl) return;
+  if (countEl) countEl.textContent = analystsCache.length;
+  listEl.innerHTML = analystsCache.map(a => `
+    <div class="p-2.5 rounded-lg bg-[#070b14] border border-slate-800 space-y-0.5">
+      <div class="font-semibold text-white">${escapeHtml(a.name)}</div>
+      <div class="text-[10px] font-mono text-cyan-300">${escapeHtml(a.role)}</div>
+      <div class="text-[10px] font-mono text-slate-500 truncate">${escapeHtml(a.email)}</div>
+    </div>`).join("") || `<div class="text-slate-500">No analysts loaded.</div>`;
+}
+
+async function submitNewAnalystFromDrawer() {
+  const name = document.getElementById("drw-analyst-name").value.trim();
+  const email = document.getElementById("drw-analyst-email").value.trim();
+  const role = document.getElementById("drw-analyst-role").value;
+  if (!name || !email) return showToast("Name and email are required.", true);
+
+  try {
+    await safeJsonFetch("/api/analysts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, email, role }),
+    });
+    document.getElementById("drw-analyst-name").value = "";
+    document.getElementById("drw-analyst-email").value = "";
+    await loadAnalysts();
+    renderAnalystRosterInDrawer();
+    if (selectedIncId) selectIncident(selectedIncId);
+    showToast(`Analyst "${name}" registered`);
+  } catch (e) {
+    showToast(e.message, true);
+  }
+}
+
+
     async function saveCurrentHunt(btn) {
   const nameEl = document.getElementById("save-hunt-name");
   const editorEl = document.getElementById("kql-editor");
@@ -1714,6 +1848,16 @@ async function runKqlEditor() {
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = "Save Hunt"; }
   }
+}
+
+function toggleRagHistoryPanel() {
+  const body = document.getElementById("rag-history-body");
+  const chev = document.getElementById("rag-chevron");
+  const lbl = document.getElementById("rag-toggle-label");
+  if (!body) return;
+  const isHidden = body.classList.toggle("hidden");
+  if (chev) chev.textContent = isHidden ? "▸" : "▾";
+  if (lbl) lbl.textContent = isHidden ? "Expand ▾" : "Collapse ▴";
 }
 
     async function translateQuery() {
@@ -2668,6 +2812,48 @@ async function loadThreatMap() {
     <div id="cmd-list" class="max-h-72 overflow-y-auto p-2 space-y-1 text-xs"></div>
   </div>
 </div>
+
+<!-- RIGHT SLIDE-OVER: ANALYST MANAGEMENT DRAWER -->
+<div id="analyst-drawer-backdrop" onclick="closeAnalystDrawer()" class="hidden fixed inset-0 bg-black/50 backdrop-blur-[1px] z-40"></div>
+<aside id="analyst-drawer" class="fixed top-0 right-0 h-full w-80 max-w-[90vw] bg-[#0b1221] border-l border-slate-700/80 shadow-2xl z-50 transform translate-x-full transition-transform duration-200 flex flex-col">
+  <div class="px-4 py-3.5 border-b border-slate-800 flex items-center justify-between">
+    <div class="flex items-center gap-2">
+      <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
+      <span class="text-xs font-bold uppercase tracking-wider text-white">Analysts Directory</span>
+    </div>
+    <button type="button" onclick="closeAnalystDrawer()" class="text-slate-400 hover:text-white text-sm px-1">✕</button>
+  </div>
+
+  <div class="p-4 space-y-4 overflow-y-auto flex-1">
+    <!-- Register Form -->
+    <div class="p-3.5 rounded-xl bg-[#070b14] border border-slate-800 space-y-2.5 text-xs">
+      <div class="text-[10px] font-mono uppercase text-cyan-400 font-bold">Register New Analyst</div>
+      <input id="drw-analyst-name" type="text" placeholder="Full Name (e.g., Rahul Sharma)"
+        class="w-full bg-[#0b1221] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-cyan-500" />
+      <input id="drw-analyst-email" type="email" placeholder="Email (e.g., rahul@mkrypt.local)"
+        class="w-full bg-[#0b1221] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-cyan-500" />
+      <select id="drw-analyst-role" class="w-full bg-[#0b1221] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 outline-none focus:border-cyan-500">
+        <option value="L1 SOC Analyst">L1 SOC Analyst</option>
+        <option value="L2 Incident Responder" selected>L2 Incident Responder</option>
+        <option value="Senior Threat Detection Engineer">Senior Threat Detection Engineer</option>
+        <option value="SOC Lead">SOC Lead</option>
+      </select>
+      <button type="button" onclick="submitNewAnalystFromDrawer()"
+        class="w-full py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold text-white">
+        + Register Analyst
+      </button>
+    </div>
+
+    <!-- Active Roster -->
+    <div class="space-y-2">
+      <div class="flex items-center justify-between text-[10px] font-mono uppercase text-slate-400">
+        <span>Active Roster</span>
+        <span id="drw-analyst-count" class="text-cyan-300">0</span>
+      </div>
+      <div id="drw-analyst-list" class="space-y-1.5 text-xs"></div>
+    </div>
+  </div>
+</aside>
 
 </body>
 </html>
