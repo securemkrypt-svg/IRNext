@@ -42,6 +42,16 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+SLA_BY_SEVERITY = {
+    "Critical": 10,
+    "High": 10,
+    "Medium": 20,
+    "Low": 60,
+    "Informational": 120,
+}
+
+
+
 # --- 1. Configuration ---
 TENANT_ID = os.getenv("AZURE_TENANT_ID", "").strip()
 CLIENT_ID = os.getenv("AZURE_CLIENT_ID", "").strip()
@@ -2065,6 +2075,8 @@ class RowAnnotation(BaseModel):
 class AnnotateKqlResponse(BaseModel):
     summary: str
     recommended_verdict: Literal["True Positive", "Benign Positive", "False Positive", "Needs Investigation"]
+    needs_human_review: bool = False
+    human_question: str = ""
     flags: list[RowAnnotation]
 
 @app.post("/api/hunt/annotate-kql")
@@ -2104,6 +2116,7 @@ async def annotate_kql_with_ai(body: AnnotateKqlRequest):
         f"Identify genuinely suspicious rows (matching incident IP/host, brute-force spikes like high 4625 counts, "
         f"successful 4624 after failures, suspicious EventIDs, or patterns matching Previously Learned SUSP Patterns). "
         f"Return 0-based `row_index`, `severity` ('high' or 'medium'), a crisp <=8 word `reason`, a short `summary`, and `recommended_verdict`."
+        f"If anything is unclear or requires human context to reach a conscious verdict (e.g., whether an IP/user is authorized), set `needs_human_review: true` and write a crisp `human_question` asking the analyst directly."
     )
     try:
         resp = await asyncio.wait_for(
@@ -2228,6 +2241,49 @@ async def get_incident_report_data(incident_id: str):
         "sandbox_jobs": sb_rows,
         "evidence_timeline": ev_rows,
     }
+
+@app.get("/api/intel/ip-reputation/{ip}")
+async def get_ip_reputation(ip: str):
+    ip_clean = ip.strip()
+    if not _is_public_ip(ip_clean):
+        return {"ip": ip_clean, "is_private": True, "risk": "Internal", "isp": "Private Network"}
+
+    data = {"ip": ip_clean, "is_private": False, "country": "Unknown", "city": "", "isp": "", "as": "", "abuse_score": None, "risk": "Unknown"}
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        try:
+            r = await client.get(f"http://ip-api.com/json/{ip_clean}?fields=status,country,city,isp,as,hosting,proxy")
+            if r.status_code == 200 and r.json().get("status") == "success":
+                j = r.json()
+                data.update({
+                    "country": j.get("country", ""),
+                    "city": j.get("city", ""),
+                    "isp": j.get("isp", ""),
+                    "as": j.get("as", ""),
+                    "is_proxy": bool(j.get("proxy")),
+                    "is_hosting": bool(j.get("hosting")),
+                })
+                if j.get("proxy") or j.get("hosting"):
+                    data["risk"] = "Suspicious (Proxy/Hosting)"
+                else:
+                    data["risk"] = "Low / Residential"
+        except Exception:
+            pass
+
+        abuse_key = os.getenv("ABUSEIPDB_API_KEY", "").strip()
+        if abuse_key:
+            try:
+                ar = await client.get(
+                    "https://api.abuseipdb.com/api/v2/check",
+                    headers={"Key": abuse_key, "Accept": "application/json"},
+                    params={"ipAddress": ip_clean, "maxAgeInDays": 90},
+                )
+                if ar.status_code == 200:
+                    score = ar.json().get("data", {}).get("abuseConfidenceScore", 0)
+                    data["abuse_score"] = score
+                    data["risk"] = "High Risk" if score >= 50 else ("Medium Risk" if score >= 15 else "Low Risk")
+            except Exception:
+                pass
+    return data
 
 # --- Localhost Frontend Serving ---
 @app.get("/", include_in_schema=False)

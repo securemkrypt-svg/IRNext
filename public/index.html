@@ -125,17 +125,17 @@
     <nav class="flex-1 overflow-y-auto p-2.5 space-y-4">
       <div class="space-y-1">
         <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">01 · Overview</div>
-        <button type="button" onclick="switchView('overview')" id="nav-overview" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-cyan-300 bg-cyan-950/60 border border-cyan-500/40">
+        <button type="button" onclick="switchView('overview')"  title="SOC Dashboard" id="nav-overview" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-cyan-300 bg-cyan-950/60 border border-cyan-500/40">
           <i data-lucide="layout-dashboard" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">SOC Dashboard</span>
         </button>
-        <button type="button" onclick="switchView('explorer')" id="nav-explorer" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800">
+        <button type="button" onclick="switchView('explorer')" title="Data Explorer" id="nav-explorer" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-slate-800">
         <i data-lucide="table-2" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">Data Explorer</span>
         </button>
       </div>
 
       <div class="space-y-1">
         <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">02 · Work</div>
-        <button type="button" onclick="switchView('work')" id="nav-work" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-800">
+        <button type="button" onclick="switchView('work')" title="Hunt" id="nav-work" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-800">
           <i data-lucide="shield-alert" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">Investigate Alerts</span>
         </button>
       </div>
@@ -162,14 +162,15 @@
 
       <div class="space-y-1">
         <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">05 · Sandbox</div>
-        <button type="button" onclick="switchView('sandbox')" id="nav-sandbox" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-800">
+        <button type="button" onclick="switchView('sandbox')" title="Sandbox" id="nav-sandbox" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-800">
           <i data-lucide="flask-conical" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">URL Submission</span>
         </button>
       </div>
 
       <div class="space-y-1">
         <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">06 · Threat Intel</div>
-        <button type="button" onclick="switchView('intel-news')" id="nav-intel-news" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-800">
+        <button type="button" onclick="switchView('intel-news')" title="Threat Intel"
+           id="nav-intel-news" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-800">
           <i data-lucide="newspaper" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">OSINT &amp; Attack News</span>
         </button>
       </div>
@@ -532,6 +533,12 @@
       <div class="flex gap-2">
         <input id="kql-prompt" type="text" placeholder="Describe hunt: e.g., Failed RDP logons grouped by IP last 24h" class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white" />
         <button type="button" onclick="generateKql()" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold">Generate KQL</button>
+        <select id="kql-timespan" onchange="applyKqlTimespan()" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-cyan-300">
+          <option value="24h" selected>Last 24h</option>
+          <option value="7d">Last 7d</option>
+          <option value="30d">Last 30d</option>
+          <option value="custom">Custom...</option>
+        </select>
       </div>
       <!-- Line-Numbered KQL Editor -->
       <div class="flex bg-black border border-slate-800 rounded-lg overflow-hidden focus-within:border-cyan-500/60">
@@ -566,7 +573,8 @@
       </div>
       <div id="kql-results" class="bg-[#0b1221] border border-slate-800 rounded-xl overflow-auto max-h-[420px] text-[11px] font-mono text-slate-400 p-4">
         Run a KQL query above to view results.
-      </div>    </main>
+      </div>    
+    </main>
 
     <!-- 03 · HUNT: SIEM QUERY BUILDER -->
     <main id="view-hunt-builder" class="hidden flex-1 overflow-y-auto p-6 max-w-5xl space-y-4">
@@ -1102,22 +1110,46 @@ async function loadVerdictCorrelation() {
           <div class="flex items-center gap-2"><span class="px-2.5 py-0.5 rounded bg-rose-950 border border-rose-500/40 text-rose-300 font-bold">${escapeHtml(r.verdict)}</span><span class="text-slate-400">${escapeHtml(r.confidence)} Confidence</span></div>
           <p class="text-slate-200 leading-relaxed">${escapeHtml(r.summary)}</p>
           ${r.trend ? `<p class="text-amber-300/90 font-mono text-[11px]">Trend: ${escapeHtml(r.trend)}</p>` : ""}
-          ${r.kql ? `<pre class="p-2.5 rounded bg-black border border-slate-800 text-emerald-300 font-mono text-[11px] overflow-x-auto">${escapeHtml(r.kql)}</pre>` : ""}
+          ${r.kql ? `
+              <div class="relative group">
+                <button type="button" data-kql="${escapeHtml(r.kql)}" onclick="goHuntFromAlert(this.getAttribute('data-kql'))"
+                  class="absolute top-2 right-2 px-2.5 py-1 rounded bg-cyan-600 hover:bg-cyan-500 text-white text-[10px] font-mono font-semibold shadow">
+                  Go Hunt ↗
+                </button>
+                <pre class="p-3 pr-24 rounded-xl bg-black border border-slate-800 text-emerald-300 font-mono text-[11px] overflow-x-auto">${escapeHtml(r.kql)}</pre>
+              </div>` : ""}
         </div>`;
     }
 
-    function formatSlaBadge(inc) {
+function goHuntFromAlert(kqlText) {
+  switchView("hunt-kql");
+  const ed = document.getElementById("kql-editor");
+  ed.value = (kqlText || "").replace(/ago\([^)]+\)/i, "ago(24h)") + "\n| take 100";
+  syncKqlLineNumbers();
+  lintKqlBestPractices();
+  runKqlEditor();
+}
+
+function stageLetterBadge(stage) {
+  const s = (stage || "Acknowledgement").toUpperCase();
+  const ch = s[0] || "A";
+  const cls = ch === "R" ? "bg-emerald-950 text-emerald-300 border-emerald-500/40"
+    : ch === "C" || ch === "E" ? "bg-rose-950 text-rose-300 border-rose-500/40"
+    : "bg-slate-800 text-cyan-300 border-cyan-500/40";
+  return `<span title="Stage: ${escapeHtml(stage)}" class="inline-flex items-center justify-center w-5 h-5 rounded border text-[10px] font-mono font-bold ${cls}">${ch}</span>`;
+}
+
+function formatSlaBadge(inc) {
+  if (inc.ir_timestamps?.Acknowledgement || (inc.ir_stage && inc.ir_stage !== "Acknowledgement" && inc.ir_stage !== "Assignment")) {
+    return `<span class="px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 text-[10px] font-mono">ACK ✓</span>`;
+  }
   if (!inc.created_time) return `<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px] font-mono">SLA N/A</span>`;
-  const createdMs = new Date(inc.created_time).getTime();
-  const limitMins = inc.sla_minutes || 60;
-  const elapsedMins = Math.floor((Date.now() - createdMs) / 60000);
-  if (inc.ir_stage === "Resolution" || inc.sentinel_status === "Closed") {
-    return `<span class="px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 text-[10px] font-mono">RESOLVED</span>`;
-  }
+  const limitMins = ["High", "Critical"].includes(inc.severity) ? 10 : (inc.severity === "Medium" ? 20 : 60);
+  const elapsedMins = Math.floor((Date.now() - new Date(inc.created_time).getTime()) / 60000);
   if (elapsedMins > limitMins) {
-    return `<span class="px-2 py-0.5 rounded bg-rose-950/80 border border-rose-500/50 text-rose-300 text-[10px] font-mono">SLA BREACHED (${elapsedMins - limitMins}m)</span>`;
+    return `<span class="px-2 py-0.5 rounded bg-rose-950/80 border border-rose-500/50 text-rose-300 text-[10px] font-mono">ACK BREACH (${elapsedMins - limitMins}m)</span>`;
   }
-  return `<span class="px-2 py-0.5 rounded bg-cyan-950/70 border border-cyan-500/40 text-cyan-300 text-[10px] font-mono">SLA: ${limitMins - elapsedMins}m left</span>`;
+  return `<span class="px-2 py-0.5 rounded bg-cyan-950/70 border border-cyan-500/40 text-cyan-300 text-[10px] font-mono">ACK: ${limitMins - elapsedMins}m left</span>`;
 }
 
 function severityPill(sev) {
@@ -1240,6 +1272,7 @@ function renderIncidentQueue() {
         class="w-full text-left p-3.5 rounded-xl border transition ${active ? "bg-[#0e1b33] border-cyan-400/70 shadow-[0_0_12px_rgba(34,211,238,0.12)]" : "bg-[#070b14] border-slate-800/80 hover:border-slate-700"}">
         <div class="flex items-center justify-between gap-2 mb-1.5">
           <span class="text-[11px] font-mono font-bold text-cyan-400">${escapeHtml(inc.ticket_number)}</span>
+          ${stageLetterBadge(inc.ir_stage)}
           ${formatSlaBadge(inc)}
           ${severityPill(inc.severity)}
         </div>
@@ -1410,29 +1443,35 @@ const notesHtml = (inc.work_notes || []).map(n => `
       <div id="entities-body" class="flex flex-wrap gap-2 text-xs font-mono text-slate-400">Loading entities...</div>
     </div>
 
-    <!-- IR Lifecycle -->
-    <div class="p-4 rounded-xl bg-[#070b14] border border-slate-800/80 space-y-2.5">
-      <div class="flex items-center justify-between text-[11px] font-mono">
-        <span class="font-bold uppercase tracking-wider text-cyan-400">Incident Response Lifecycle</span>
-        <span class="text-slate-400">Current: <span class="text-white">${escapeHtml(inc.ir_stage || "Assignment")}</span></span>
+    <!-- Unified IR Lifecycle + Work Notes -->
+    <div class="p-4 rounded-xl bg-[#070b14] border border-slate-800/80 space-y-4">
+      <!-- Top Half: 6-Stage IR Lifecycle -->
+      <div class="space-y-2.5">
+        <div class="flex items-center justify-between text-[11px] font-mono">
+          <span class="font-bold uppercase tracking-wider text-cyan-400">Incident Response Lifecycle</span>
+          <span class="text-slate-400">Current: <span class="text-white">${escapeHtml(inc.ir_stage || "Acknowledgement")}</span></span>
+        </div>
+        <div class="grid grid-cols-6 gap-2">
+          ${stages.map((st, idx) => {
+            const active = (inc.ir_stage || "Acknowledgement") === st;
+            return `<button type="button" onclick="promptStageTransition('${inc.incident_id}', '${st}')" class="p-2 rounded-lg border text-left text-[11px] ${active ? "bg-cyan-950/60 border-cyan-400 text-cyan-200" : "bg-[#0b1221] border-slate-800 text-slate-400 hover:border-slate-700"}">${idx + 1}. ${st}</button>`;
+          }).join("")}
+        </div>
       </div>
-      <div class="grid grid-cols-6 gap-2">
-        ${stages.map((st, idx) => {
-          const active = (inc.ir_stage || "Assignment") === st;
-          return `<button type="button" onclick="promptStageTransition('${inc.incident_id}', '${st}')" class="p-2 rounded-lg border text-left text-[11px] ${active ? "bg-cyan-950/60 border-cyan-400 text-cyan-200" : "bg-[#0b1221] border-slate-800 text-slate-400 hover:border-slate-700"}">${idx + 1}. ${st}</button>`;
-        }).join("")}
-      </div>
-    </div>
 
-    <!-- Work Notes (Non-Blocking Sentinel Sync) -->
-    <div class="p-4 rounded-xl bg-[#070b14] border border-slate-800/80 space-y-3">
-      <div class="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-400">Investigation Work Notes &amp; Evidence</div>
-      <div class="flex gap-2">
-        <input id="note-input" type="text" placeholder="Document IOCs, KQL findings, host evidence, containment steps..." class="flex-1 bg-[#0b1221] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-cyan-500" />
-        <button type="button" onclick="submitWorkNote('${inc.incident_id}')" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white">Post Note</button>
+      <!-- Subtle Divider -->
+      <div class="border-t border-slate-800/80 pt-3 space-y-3">
+        <!-- Bottom Half: Investigation Work Notes & Evidence -->
+        <div class="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-400">Investigation Work Notes &amp; Evidence</div>
+        <div class="flex gap-2">
+          <input id="note-input" type="text" placeholder="Document IOCs, KQL findings, host evidence, containment steps..." class="flex-1 bg-[#0b1221] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-cyan-500" />
+          <button type="button" onclick="submitWorkNote('${inc.incident_id}')" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white">Post Note</button>
+        </div>
+        <div id="notes-container" class="space-y-2">${notesHtml}</div>
       </div>
-      <div id="notes-container" class="space-y-2">${notesHtml}</div>
     </div>
+    
+    
   `;
 
   loadPrevOccurrences(inc.incident_id);
@@ -1518,11 +1557,57 @@ async function loadIncidentEntities(incId) {
   if (!el) return;
   try {
     const d = await safeJsonFetch(`/api/incidents/${incId}/entities`);
+    if (selectedIncId !== incId) return; // Ignore stale response if user switched tickets
     const list = d.entities || [];
-    el.innerHTML = list.length
-      ? list.map(e => `<span class="px-2.5 py-1 rounded-lg bg-cyan-950/50 border border-cyan-500/40 text-cyan-200 text-[11px]">${escapeHtml(e.kind)}: <strong class="text-white">${escapeHtml(e.value)}</strong></span>`).join("")
-      : `<span class="text-slate-500">No entities extracted.</span>`;
-  } catch (e) { el.innerHTML = `<span class="text-slate-500">Unable to load entities.</span>`; }
+    if (!list.length) {
+      el.innerHTML = `<span class="text-slate-500">No entities extracted.</span>`;
+      return;
+    }
+
+    const pillsHtml = list.map((e, idx) => {
+      const repSpan = e.kind === "Ip"
+        ? `<span id="ip-rep-${idx}" class="ml-1.5 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[9px] text-slate-400">Checking rep...</span>`
+        : "";
+      return `<span class="inline-flex items-center px-2.5 py-1 rounded-lg bg-cyan-950/50 border border-cyan-500/40 text-cyan-200 text-[11px]">
+        ${escapeHtml(e.kind)}: <strong class="text-white ml-1">${escapeHtml(e.value)}</strong>${repSpan}
+      </span>`;
+    }).join("");
+
+    const rawJsonHtml = `
+      <details class="w-full mt-2 bg-black/70 border border-slate-800 rounded-lg overflow-hidden">
+        <summary class="cursor-pointer px-3 py-1.5 text-[10px] font-mono uppercase text-cyan-400 hover:bg-slate-900/60 select-none">
+          ▸ Expand Raw Telemetry JSON (${list.length} entities)
+        </summary>
+        <pre class="p-3 text-[10px] font-mono text-emerald-300 overflow-x-auto max-h-60 border-t border-slate-800">${escapeHtml(JSON.stringify(list, null, 2))}</pre>
+      </details>`;
+
+    el.innerHTML = `<div class="flex flex-wrap gap-2 w-full">${pillsHtml}</div>${rawJsonHtml}`;
+
+    // Fetch IP Reputation asynchronously for each IP entity
+    list.forEach(async (e, idx) => {
+      if (e.kind !== "Ip" || !e.value) return;
+      const badgeEl = document.getElementById(`ip-rep-${idx}`);
+      if (!badgeEl) return;
+      try {
+        const rep = await safeJsonFetch(`/api/intel/ip-reputation/${encodeURIComponent(e.value)}`);
+        if (selectedIncId !== incId) return;
+        const risk = rep.risk || "Unknown";
+        const scoreTxt = rep.abuse_score !== null && rep.abuse_score !== undefined ? ` · Abuse: ${rep.abuse_score}%` : "";
+        const locTxt = rep.country ? ` · ${rep.country}` : "";
+        const cls = risk.includes("High") || risk.includes("Suspicious")
+          ? "bg-rose-950/80 border-rose-500/50 text-rose-300"
+          : risk.includes("Medium")
+            ? "bg-amber-950/80 border-amber-500/50 text-amber-300"
+            : "bg-slate-900 border-slate-700 text-emerald-300";
+        badgeEl.className = `ml-1.5 px-1.5 py-0.5 rounded border text-[9px] font-mono ${cls}`;
+        badgeEl.textContent = `${risk}${scoreTxt}${locTxt}`;
+      } catch {
+        badgeEl.textContent = "Rep N/A";
+      }
+    });
+  } catch (e) {
+    el.innerHTML = `<span class="text-slate-500">Unable to load entities.</span>`;
+  }
 }
 
 let pendingCloseIncId = null;
@@ -1859,6 +1944,20 @@ function renderAnalystRosterInDrawer() {
       <div class="text-[10px] font-mono text-cyan-300">${escapeHtml(a.role)}</div>
       <div class="text-[10px] font-mono text-slate-500 truncate">${escapeHtml(a.email)}</div>
     </div>`).join("") || `<div class="text-slate-500">No analysts loaded.</div>`;
+}
+
+function applyKqlTimespan() {
+  const val = document.getElementById("kql-timespan").value;
+  if (val === "custom") return;
+  const ed = document.getElementById("kql-editor");
+  if (!ed) return;
+  if (/ago\([^)]+\)/i.test(ed.value)) {
+    ed.value = ed.value.replace(/ago\([^)]+\)/i, `ago(${val})`);
+  } else {
+    ed.value = ed.value.trim() + `\n| where TimeGenerated > ago(${val})`;
+  }
+  syncKqlLineNumbers();
+  lintKqlBestPractices();
 }
 
 async function submitNewAnalystFromDrawer() {
@@ -2896,6 +2995,16 @@ async function runSmartModeAiAnalysis() {
     document.getElementById("sm-ai-summary").textContent = `🚩 Highlighted ${(d.flags || []).length} row(s): ${d.summary || ""}`;
     document.getElementById("sm-ai-verdict").textContent = `Suggested: ${d.recommended_verdict || "Needs Investigation"}`;
     document.getElementById("sm-ai-banner").classList.remove("hidden");
+
+    const hBox = document.getElementById("sm-human-question-box");
+    const hTxt = document.getElementById("sm-human-question-text");
+    if (d.needs_human_review && d.human_question) {
+      hTxt.textContent = d.human_question;
+      hBox.classList.remove("hidden");
+    } else {
+      hBox.classList.add("hidden");
+    }
+    
     renderSmartModeTable();
     showToast(`Flagged ${(d.flags || []).length} SUSP row(s).`);
   } catch (e) { showToast(e.message, true); }
@@ -3250,6 +3359,10 @@ async function downloadIncidentPdfReport(incId) {
     <span id="sm-ai-summary"></span>
     <span id="sm-ai-verdict" class="px-2.5 py-0.5 rounded bg-rose-900 border border-rose-500/60 text-rose-100 text-[10px] font-bold"></span>
   </div>
+  <div id="sm-human-question-box" class="hidden px-4 py-2.5 rounded-xl bg-amber-950/40 border border-amber-500/60 text-xs font-mono text-amber-200 flex items-start gap-2">
+    <span class="font-bold text-amber-300 shrink-0">? Human Input Needed:</span>
+    <span id="sm-human-question-text"></span>
+  </div>
   <div id="sm-evidence-box" class="hidden bg-[#0b1221] border border-amber-500/40 rounded-xl p-3 flex flex-wrap items-center gap-3">
     <img id="sm-evidence-preview" class="h-16 rounded border border-slate-700 bg-black object-contain" alt="Evidence preview" />
     <input id="sm-evidence-note" type="text" placeholder="Add IR evidence note..."
@@ -3298,6 +3411,13 @@ async function downloadIncidentPdfReport(incId) {
     </div>
   </div>
 </div>
+
+<!-- right overhead pill for managing analysts -->
+<button type="button" onclick="openAnalystDrawer()"
+  class="fixed right-0 top-1/2 -translate-y-1/2 z-30 px-2.5 py-3 rounded-l-xl bg-[#0b1221] hover:bg-slate-800 border border-r-0 border-cyan-500/50 text-cyan-300 text-[10px] font-mono font-bold shadow-lg [writing-mode:vertical-rl]">
+  Manage Analysts
+</button>
+
 
 </body>
 </html>
