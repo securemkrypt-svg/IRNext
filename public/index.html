@@ -1187,7 +1187,7 @@ function stageLetterBadge(stage) {
 
 function formatSlaBadge(inc) {
   if (inc.ir_timestamps?.Acknowledgement || (inc.ir_stage && inc.ir_stage !== "Acknowledgement" && inc.ir_stage !== "Assignment")) {
-    return `<span class="px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 text-[10px] font-mono">ACK ✓</span>`;
+    return `<span class="px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 text-[10px] font-mono">ASSIGNED TO ANALYST</span>`;
   }
   if (!inc.created_time) return `<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px] font-mono">SLA N/A</span>`;
   const limitMins = ["High", "Critical"].includes(inc.severity) ? 10 : (inc.severity === "Medium" ? 20 : 60);
