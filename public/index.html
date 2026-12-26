@@ -261,7 +261,7 @@
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 class="text-xs font-mono uppercase text-indigo-300">AI vs. Human Verdict Correlation</h3>
-            <p class="text-[10px] font-mono text-slate-500">Live calibration comparing Gemini Triage against Sentinel/analyst Resolution verdicts</p>
+            <p class="text-[10px] font-mono text-slate-500">Live calibration comparing AI Triage against Sentinel/analyst Resolution verdicts</p>
           </div>
           <span id="corr-rate" class="px-2.5 py-1 rounded-full bg-indigo-950/70 border border-indigo-500/40 text-indigo-300 text-[11px] font-mono">
             Agreement: --
@@ -285,7 +285,7 @@
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 class="text-xs font-mono uppercase text-cyan-300">AI Learning &amp; Autonomy Readiness</h3>
-            <p class="text-[10px] font-mono text-slate-500">Tracks RAG memory growth, Gemini vs. Human calibration, and rules cleared for Auto-Triage</p>
+            <p class="text-[10px] font-mono text-slate-500">Tracks RAG memory growth, AI vs. Human calibration, and rules cleared for Auto-Triage</p>
           </div>
           <button type="button" onclick="loadLearningMetrics()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-mono text-cyan-300">
             ↻ Refresh Learning
@@ -817,7 +817,7 @@
         <i data-lucide="database-zap" class="w-5 h-5 text-cyan-400"></i>
         Threat Intel (TI) — IP Reputation &amp; API Cache
       </h2>
-      <p class="text-xs font-mono text-slate-400">All stored &amp; fetched IP lookups • Caller (Human / Gemini) • 24h Cache TTL</p>
+      <p class="text-xs font-mono text-slate-400">All stored &amp; fetched IP lookups • Caller (Human / AI) • 24h Cache TTL</p>
     </div>
     <div class="flex items-center gap-2">
       <span id="ti-total-badge" class="px-2.5 py-1 rounded-full bg-cyan-950/60 border border-cyan-500/40 text-cyan-300 text-[11px] font-mono">0 IPs</span>
@@ -1730,7 +1730,7 @@ async function promptStageTransition(incId, targetStage) {
     async function runAiTriage(incId) {
       const inc = incidentsCache.find(i => i.incident_id === incId);
       if (!inc) return;
-      showToast("Running Gemini AI Triage...");
+      showToast("Running AI Triage...");
       try {
         const res = await safeJsonFetch(`/api/incidents/${incId}/ai-investigate`, {
           method: "POST",
@@ -1752,7 +1752,7 @@ async function promptStageTransition(incId, targetStage) {
     async function runAskRag() {
       const q = document.getElementById("ask-input").value.trim();
       if (!q) return;
-      document.getElementById("ask-output").textContent = "Querying Turso counts + Gemini RAG...";
+      document.getElementById("ask-output").textContent = "Querying Trend and RAG...";
       try {
         const d = await safeJsonFetch("/api/hunt/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: q }) });
         document.getElementById("ask-output").textContent = d.answer;
