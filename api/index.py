@@ -225,6 +225,7 @@ async def ensure_db():
         ("INSERT OR IGNORE INTO analysts (id, name, role, email) VALUES (?, ?, ?, ?)", ["analyst1", "Tier-1 SOC Analyst", "Incident Responder", "t1-soc@mkrypt.local"]),
         ("CREATE TABLE IF NOT EXISTS evidence_timeline (id TEXT PRIMARY KEY, incident_id TEXT NOT NULL, event_time_utc TEXT, kql_query TEXT, pattern_label TEXT, severity TEXT, explanation TEXT, row_snapshot_json TEXT, ai_summary TEXT, created_by TEXT DEFAULT 'Mohan Krishna', created_at TEXT NOT NULL)", None),
         ("CREATE TABLE IF NOT EXISTS ir_reports (incident_id TEXT PRIMARY KEY, ticket_number TEXT, title TEXT, human_verdict TEXT, conclusion_comment TEXT, metrics_json TEXT, report_html_json TEXT, generated_at_utc TEXT NOT NULL)", None),
+        ("CREATE TABLE IF NOT EXISTS ip_reputation_cache (ip TEXT PRIMARY KEY, is_private INTEGER DEFAULT 0, country TEXT, city TEXT, isp TEXT, as_info TEXT, is_vpn_proxy INTEGER DEFAULT 0, is_hosting INTEGER DEFAULT 0, abuse_score INTEGER, risk TEXT, updated_at TEXT NOT NULL)", None),
     ])
     for alter_sql in (
         "ALTER TABLE ticket_state ADD COLUMN snow_state TEXT DEFAULT 'New'",
@@ -237,6 +238,8 @@ async def ensure_db():
         "ALTER TABLE work_notes ADD COLUMN attachment_data TEXT",
         "ALTER TABLE ir_lifecycle ADD COLUMN triaged_utc TEXT",
         "ALTER TABLE ir_lifecycle ADD COLUMN recovered_utc TEXT",
+        "ALTER TABLE ip_reputation_cache ADD COLUMN called_by TEXT DEFAULT 'Human'",
+        "ALTER TABLE ip_reputation_cache ADD COLUMN call_count INTEGER DEFAULT 1",
     ):
         try:
             await turso_exec(alter_sql)
@@ -938,6 +941,25 @@ async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
     if not gemini_client:
         raise HTTPException(status_code=500, detail="GEMINI_API_KEY missing")
     prev = body.previous_occurrences or await _fetch_previous_occurrences(incident_id, body.title, body.severity, body.description, body.entities)
+    ip_ents = []
+    for e in (body.entities or []):
+        if ":" in e and e.split(":", 1)[0].strip().lower() == "ip":
+            ip_ents.append(e.split(":", 1)[1].strip())
+    if not ip_ents:
+        ent_rows = await turso_exec("SELECT value FROM incident_entities WHERE incident_id = ? AND kind = 'Ip'", [incident_id])
+        ip_ents = [r["value"] for r in ent_rows if r.get("value")]
+
+    ti_verdicts = []
+    for ip_val in list(dict.fromkeys(ip_ents))[:5]:
+        try:
+            rep = await get_ip_reputation(ip_val, force=False, caller="Gemini")
+            ti_verdicts.append(
+                f"{ip_val}: risk={rep.get('risk')}, abuse_score={rep.get('abuse_score')}%, "
+                f"vpn_proxy={rep.get('is_vpn_proxy')}, country={rep.get('country')}"
+            )
+        except Exception:
+            pass
+    ti_ctx = "\n".join(f"- {v}" for v in ti_verdicts) or "None"
     prompt = (
         f"You are a Senior SOC Analyst. Triage '{body.title}' (Severity: {body.severity}).\n"
         f"Entities: {', '.join(body.entities) or 'None'}\n"
@@ -945,6 +967,7 @@ async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
         f"Exact History: {prev.get('exact_entity_matches') or 'None'}\n"
         f"RAG Similar: {prev.get('rag_similar_cases') or 'None'}\n"
         f"Logs: {body.entity_logs[:8]}"
+        f"IP Reputation & TI Verdicts (use this directly in your verdict):\n{ti_ctx}\n"
     )
     structured_obj, err = None, ""
     for model_name in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-helium"):
@@ -1549,6 +1572,138 @@ def _is_public_ip(ip_str: str) -> bool:
         return not (ip.is_private or ip.is_loopback or ip.is_reserved or ip.is_multicast)
     except ValueError:
         return False
+
+@app.get("/api/intel/ip-reputation/{ip}")
+async def get_ip_reputation(ip: str, force: bool = False, caller: str = "Human"):
+    await ensure_db()
+    ip_clean = ip.strip()
+    caller_clean = caller.strip() or "Human"
+    if not _is_public_ip(ip_clean):
+        return {
+            "ip": ip_clean,
+            "is_private": True,
+            "risk": "Internal",
+            "isp": "Private Network",
+            "is_vpn_proxy": False,
+            "abuse_score": 0,
+            "called_by": caller_clean,
+            "cached": True,
+        }
+
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+
+    # 1. Check 24-hour Turso cache
+    if not force:
+        cached_rows = await turso_exec(
+            "SELECT * FROM ip_reputation_cache WHERE ip = ? LIMIT 1",
+            [ip_clean],
+        )
+        if cached_rows:
+            c = cached_rows[0]
+            try:
+                prev_dt = datetime.fromisoformat(str(c["updated_at"]).replace("Z", "+00:00"))
+                if prev_dt.tzinfo is None:
+                    prev_dt = prev_dt.replace(tzinfo=timezone.utc)
+                age_hours = (now_dt - prev_dt).total_seconds() / 3600.0
+                if age_hours < 24.0:
+                    return {
+                        "ip": ip_clean,
+                        "is_private": bool(c.get("is_private")),
+                        "country": c.get("country") or "Unknown",
+                        "city": c.get("city") or "",
+                        "isp": c.get("isp") or "",
+                        "as": c.get("as_info") or "",
+                        "is_vpn_proxy": bool(c.get("is_vpn_proxy")),
+                        "is_hosting": bool(c.get("is_hosting")),
+                        "abuse_score": c.get("abuse_score"),
+                        "risk": c.get("risk") or "Unknown",
+                        "called_by": c.get("called_by") or caller_clean,
+                        "call_count": c.get("call_count") or 1,
+                        "updated_at": c.get("updated_at"),
+                        "cached": True,
+                        "age_hours": round(age_hours, 1),
+                    }
+            except Exception:
+                pass
+
+    # 2. Cache miss, >24h old, or force=True -> fetch live
+    data = {
+        "ip": ip_clean,
+        "is_private": False,
+        "country": "Unknown",
+        "city": "",
+        "isp": "",
+        "as": "",
+        "is_vpn_proxy": False,
+        "is_hosting": False,
+        "abuse_score": None,
+        "risk": "Unknown",
+        "called_by": caller_clean,
+        "updated_at": now_iso,
+        "cached": False,
+    }
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        try:
+            r = await client.get(f"http://ip-api.com/json/{ip_clean}?fields=status,country,city,isp,as,hosting,proxy")
+            if r.status_code == 200 and r.json().get("status") == "success":
+                j = r.json()
+                is_vpn = bool(j.get("proxy"))
+                is_host = bool(j.get("hosting"))
+                data.update({
+                    "country": j.get("country", "Unknown"),
+                    "city": j.get("city", ""),
+                    "isp": j.get("isp", ""),
+                    "as": j.get("as", ""),
+                    "is_vpn_proxy": is_vpn,
+                    "is_hosting": is_host,
+                    "risk": "Suspicious (VPN/Proxy)" if is_vpn else ("Hosting/DC" if is_host else "Low / Residential"),
+                })
+        except Exception:
+            pass
+
+        abuse_key = os.getenv("ABUSEIPDB_API_KEY", "").strip()
+        if abuse_key:
+            try:
+                ar = await client.get(
+                    "https://api.abuseipdb.com/api/v2/check",
+                    headers={"Key": abuse_key, "Accept": "application/json"},
+                    params={"ipAddress": ip_clean, "maxAgeInDays": 90},
+                )
+                if ar.status_code == 200:
+                    score = ar.json().get("data", {}).get("abuseConfidenceScore", 0)
+                    data["abuse_score"] = score
+                    data["risk"] = "High Risk" if score >= 50 else ("Medium Risk" if score >= 15 else data["risk"])
+            except Exception:
+                pass
+
+    await turso_exec(
+        """INSERT INTO ip_reputation_cache
+           (ip, is_private, country, city, isp, as_info, is_vpn_proxy, is_hosting, abuse_score, risk, called_by, call_count, updated_at)
+           VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+           ON CONFLICT(ip) DO UPDATE SET
+           country = excluded.country, city = excluded.city, isp = excluded.isp,
+           as_info = excluded.as_info, is_vpn_proxy = excluded.is_vpn_proxy,
+           is_hosting = excluded.is_hosting, abuse_score = excluded.abuse_score,
+           risk = excluded.risk, called_by = excluded.called_by,
+           call_count = COALESCE(ip_reputation_cache.call_count, 0) + 1,
+           updated_at = excluded.updated_at""",
+        [
+            ip_clean, data["country"], data["city"], data["isp"], data["as"],
+            1 if data["is_vpn_proxy"] else 0, 1 if data["is_hosting"] else 0,
+            data["abuse_score"], data["risk"], caller_clean, now_iso,
+        ],
+    )
+    return data
+
+
+@app.get("/api/intel/ti-cache")
+async def list_ti_cache():
+    await ensure_db()
+    rows = await turso_exec(
+        "SELECT * FROM ip_reputation_cache ORDER BY updated_at DESC LIMIT 200"
+    )
+    return {"total": len(rows), "items": rows}
 
 @app.get("/api/detections/threat-map")
 async def get_threat_map_data():

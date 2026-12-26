@@ -173,6 +173,10 @@
            id="nav-intel-news" class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-800">
           <i data-lucide="newspaper" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">OSINT &amp; Attack News</span>
         </button>
+        <button type="button" onclick="switchView('intel-ti')" id="nav-intel-ti" title="TI (IP Reputation & Cache)"
+          class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-800">
+          <i data-lucide="database-zap" class="w-4 h-4 shrink-0"></i><span class="sidebar-label truncate">TI</span>
+        </button>
       </div>
 
 
@@ -805,7 +809,47 @@
     <div class="text-xs font-mono text-slate-500">Click Refresh Feeds to pull latest advisories and IOCs.</div>
   </div>
 </main>
+<!-- 06 · THREAT INTEL: TI (IP REPUTATION & API CALL CACHE) -->
+<main id="view-intel-ti" class="hidden flex-1 overflow-y-auto p-6 max-w-6xl space-y-5">
+  <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-4">
+    <div>
+      <h2 class="text-lg font-bold text-white flex items-center gap-2">
+        <i data-lucide="database-zap" class="w-5 h-5 text-cyan-400"></i>
+        Threat Intel (TI) — IP Reputation &amp; API Cache
+      </h2>
+      <p class="text-xs font-mono text-slate-400">All stored &amp; fetched IP lookups • Caller (Human / Gemini) • 24h Cache TTL</p>
+    </div>
+    <div class="flex items-center gap-2">
+      <span id="ti-total-badge" class="px-2.5 py-1 rounded-full bg-cyan-950/60 border border-cyan-500/40 text-cyan-300 text-[11px] font-mono">0 IPs</span>
+      <button type="button" onclick="loadTiCache()" class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-cyan-300">
+        ↻ Refresh Table
+      </button>
+    </div>
+  </div>
 
+  <div class="bg-[#0b1221] border border-slate-800/80 rounded-xl overflow-hidden">
+    <div class="overflow-x-auto">
+      <table class="w-full text-left text-xs border-collapse font-mono">
+        <thead class="bg-[#070b14] text-slate-400 text-[10px] uppercase border-b border-slate-800">
+          <tr>
+            <th class="p-3">IP Address</th>
+            <th class="p-3">Risk Verdict</th>
+            <th class="p-3">Score</th>
+            <th class="p-3">VPN / Proxy</th>
+            <th class="p-3">Location / ISP</th>
+            <th class="p-3">Called By</th>
+            <th class="p-3">Calls</th>
+            <th class="p-3">Last Refresh (Cache)</th>
+            <th class="p-3 text-right">Action</th>
+          </tr>
+        </thead>
+        <tbody id="ti-cache-tbody" class="divide-y divide-slate-800/60 text-[11px] text-slate-200">
+          <tr><td colspan="9" class="p-6 text-center text-slate-500">Click Refresh Table to load cached IP reputation data.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</main>
   </div>
 
   <!-- TOAST -->
@@ -834,6 +878,7 @@
   { id: "det-map", label: "04 · Threat Map" },
   { id: "sandbox", label: "05 · Hybrid Sandbox" },
   { id: "intel-news", label: "06 · OSINT & Attack News" },
+  { id: "intel-ti", label: "06 · TI (IP Reputation Cache)" },
 ];
 
 function openCmdPalette() {
@@ -914,6 +959,7 @@ updateSidebarHealth();
       if (v === "det-map") loadThreatMap();
       if (v === "explorer") loadExplorerTables();
       if (v === "sandbox") loadSandboxHistory();
+      if (v === "intel-ti") loadTiCache();
     }
 
     function toggleCustomDateInputs() {
@@ -1552,6 +1598,7 @@ async function loadPrevOccurrences(incId) {
   }
 }
 
+
 async function loadIncidentEntities(incId) {
   const el = document.getElementById("entities-body");
   if (!el) return;
@@ -1583,7 +1630,7 @@ async function loadIncidentEntities(incId) {
 
     el.innerHTML = `<div class="flex flex-wrap gap-2 w-full">${pillsHtml}</div>${rawJsonHtml}`;
 
-    // Fetch IP Reputation asynchronously for each IP entity
+    // Fetch IP Reputation asynchronously (backed by 24h Turso cache)
     list.forEach(async (e, idx) => {
       if (e.kind !== "Ip" || !e.value) return;
       const badgeEl = document.getElementById(`ip-rep-${idx}`);
@@ -1592,15 +1639,17 @@ async function loadIncidentEntities(incId) {
         const rep = await safeJsonFetch(`/api/intel/ip-reputation/${encodeURIComponent(e.value)}`);
         if (selectedIncId !== incId) return;
         const risk = rep.risk || "Unknown";
-        const scoreTxt = rep.abuse_score !== null && rep.abuse_score !== undefined ? ` · Abuse: ${rep.abuse_score}%` : "";
-        const locTxt = rep.country ? ` · ${rep.country}` : "";
-        const cls = risk.includes("High") || risk.includes("Suspicious")
+        const scoreTxt = rep.abuse_score !== null && rep.abuse_score !== undefined ? ` · Score: ${rep.abuse_score}%` : "";
+        const vpnTxt = rep.is_vpn_proxy ? ` · VPN/PROXY` : "";
+        const locTxt = rep.country && rep.country !== "Unknown" ? ` · ${rep.country}` : "";
+        const cls = risk.includes("High") || rep.is_vpn_proxy
           ? "bg-rose-950/80 border-rose-500/50 text-rose-300"
-          : risk.includes("Medium")
+          : risk.includes("Medium") || risk.includes("Hosting")
             ? "bg-amber-950/80 border-amber-500/50 text-amber-300"
             : "bg-slate-900 border-slate-700 text-emerald-300";
         badgeEl.className = `ml-1.5 px-1.5 py-0.5 rounded border text-[9px] font-mono ${cls}`;
-        badgeEl.textContent = `${risk}${scoreTxt}${locTxt}`;
+        badgeEl.title = rep.cached ? `Cached in Turso (${rep.age_hours ?? 0}h ago)` : "Fresh lookup (saved for 24h)";
+        badgeEl.textContent = `${risk}${scoreTxt}${vpnTxt}${locTxt}`;
       } catch {
         badgeEl.textContent = "Rep N/A";
       }
@@ -3004,7 +3053,7 @@ async function runSmartModeAiAnalysis() {
     } else {
       hBox.classList.add("hidden");
     }
-    
+
     renderSmartModeTable();
     showToast(`Flagged ${(d.flags || []).length} SUSP row(s).`);
   } catch (e) { showToast(e.message, true); }
@@ -3222,6 +3271,71 @@ async function downloadIncidentPdfReport(incId) {
     win.document.write(html);
     win.document.close();
   } catch (e) { showToast(e.message, true); }
+}
+
+async function loadTiCache() {
+  const tbody = document.getElementById("ti-cache-tbody");
+  const badge = document.getElementById("ti-total-badge");
+  if (!tbody) return;
+  try {
+    const d = await safeJsonFetch("/api/intel/ti-cache");
+    const items = d.items || [];
+    if (badge) badge.textContent = `${items.length} IP${items.length === 1 ? "" : "s"}`;
+
+    if (!items.length) {
+      tbody.innerHTML = `<tr><td colspan="9" class="p-6 text-center text-slate-500">No IP reputation lookups cached yet.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = items.map(r => {
+      const risk = r.risk || "Unknown";
+      const riskCls = risk.includes("High") || r.is_vpn_proxy
+        ? "bg-rose-950/70 border-rose-500/40 text-rose-300"
+        : risk.includes("Medium") || risk.includes("Hosting")
+          ? "bg-amber-950/70 border-amber-500/40 text-amber-300"
+          : "bg-emerald-950/70 border-emerald-500/40 text-emerald-300";
+
+      const caller = r.called_by || "Human";
+      const callerCls = caller.toLowerCase().includes("gemini")
+        ? "bg-indigo-950/70 border-indigo-500/40 text-indigo-300"
+        : "bg-slate-800 border-slate-700 text-cyan-300";
+
+      const updStr = r.updated_at ? new Date(r.updated_at).toLocaleString() : "-";
+      const ageHrs = r.updated_at ? ((Date.now() - new Date(r.updated_at).getTime()) / 3600000).toFixed(1) : "?";
+      const safeIp = escapeHtml(r.ip);
+
+      return `
+        <tr class="hover:bg-slate-800/35">
+          <td class="p-3 font-bold text-white">${safeIp}</td>
+          <td class="p-3"><span class="px-2 py-0.5 rounded border text-[10px] ${riskCls}">${escapeHtml(risk)}</span></td>
+          <td class="p-3">${r.abuse_score !== null && r.abuse_score !== undefined ? `${r.abuse_score}%` : "--"}</td>
+          <td class="p-3">${r.is_vpn_proxy ? `<span class="text-rose-400 font-bold">YES</span>` : `<span class="text-slate-500">No</span>`}</td>
+          <td class="p-3 max-w-[180px] truncate text-slate-400" title="${escapeHtml(r.isp || "")}">${escapeHtml(r.country || "-")}${r.isp ? ` · ${escapeHtml(r.isp)}` : ""}</td>
+          <td class="p-3"><span class="px-2 py-0.5 rounded border text-[10px] ${callerCls}">${escapeHtml(caller)}</span></td>
+          <td class="p-3 text-slate-400">${r.call_count || 1}</td>
+          <td class="p-3 text-slate-400 whitespace-nowrap">${escapeHtml(updStr)} <span class="text-[10px] text-cyan-400">(${ageHrs}h ago)</span></td>
+          <td class="p-3 text-right">
+            <button type="button" onclick="recheckTiIp('${safeIp}')"
+              class="px-2.5 py-1 rounded bg-cyan-600/20 hover:bg-cyan-600/40 border border-cyan-500/40 text-cyan-300 text-[10px] font-semibold">
+              ↻ Recheck
+            </button>
+          </td>
+        </tr>`;
+    }).join("");
+  } catch (e) {
+    tbody.innerHTML = `<tr><td colspan="9" class="p-4 text-rose-400">${escapeHtml(e.message)}</td></tr>`;
+  }
+}
+
+async function recheckTiIp(ip) {
+  showToast(`Rechecking ${ip} (bypassing 24h cache)...`);
+  try {
+    await safeJsonFetch(`/api/intel/ip-reputation/${encodeURIComponent(ip)}?force=true&caller=Human`);
+    await loadTiCache();
+    showToast(`Updated IP reputation for ${ip}`);
+  } catch (e) {
+    showToast(e.message, true);
+  }
 }
 
   </script>
