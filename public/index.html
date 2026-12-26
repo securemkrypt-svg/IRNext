@@ -1439,10 +1439,6 @@ const notesHtml = (inc.work_notes || []).map(n => `
             class="px-2.5 py-1.5 rounded-lg bg-emerald-600/30 hover:bg-emerald-600/50 border border-emerald-500/50 text-emerald-200 text-[11px] font-semibold">
             Pick Up
           </button>
-          <button type="button" onclick="openAnalystDrawer()"
-            class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-cyan-300 text-[11px] font-semibold">
-            Manage Analysts ▸
-          </button>
         </div>
         <div class="flex items-center gap-2">
           <button type="button" onclick="runAiTriage('${inc.incident_id}')" class="px-3 py-1.5 rounded-lg bg-cyan-600/30 hover:bg-cyan-600/50 border border-cyan-500/50 text-cyan-200 text-xs font-semibold">✦ AI Triage</button>
