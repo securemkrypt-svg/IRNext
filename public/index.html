@@ -1196,34 +1196,70 @@ window.toggleTrendSection = function () {
   if (lbl) lbl.textContent = isHidden ? "Expand ▾" : "Collapse ▴";
 };
 
-window.goHuntFromEntities = function (entities, mode = "smart", autoRun = true) {
+window.goHuntFromEntities = function (entities, mode = "smart", autoRun = false) {
   const target = Array.isArray(entities) && entities.length
     ? entities
     : (window.currentIncidentEntities || []);
 
   const ips = target.filter(e => e.kind === "Ip" && e.value).map(e => `"${e.value}"`);
-  const host = target.find(e => e.kind === "Host" && e.value)?.value || "Win-Victim-01";
-  const ipClause = ips.length ? `IpAddress in (${ips.join(", ")})` : `Computer has "${host}"`;
+  const hosts = target.filter(e => e.kind === "Host" && e.value).map(e => `"${e.value}"`);
+  const accounts = target.filter(e => e.kind === "Account" && e.value).map(e => `"${e.value}"`);
 
-  const kql = `SecurityEvent
+  if (!ips.length && !hosts.length && !accounts.length) {
+    showToast("No IP, Host, or Account entities available to pivot on.", true);
+    return;
+  }
+
+  const pivot = document.getElementById("hunt-pivot-select")?.value || "auth";
+  let kql = "";
+
+  if (pivot === "network") {
+    const clauses = [];
+    if (ips.length) clauses.push(`RemoteIP in (${ips.join(", ")})`);
+    if (hosts.length) clauses.push(`DeviceName has_any (${hosts.join(", ")})`);
+    kql = `DeviceNetworkEvents
+| where Timestamp > ago(7d)
+| where ${clauses.join(" or ")}
+| summarize Connections=count(), DistinctPorts=make_set(RemotePort, 10), Processes=make_set(InitiatingProcessFileName, 10)
+    by DeviceName, RemoteIP, ActionType
+| sort by Connections desc
+| take 100`;
+  } else if (pivot === "process") {
+    const clauses = [];
+    if (hosts.length) clauses.push(`DeviceName has_any (${hosts.join(", ")})`);
+    if (accounts.length) clauses.push(`AccountName has_any (${accounts.join(", ")})`);
+    const whereLine = clauses.length ? `| where ${clauses.join(" or ")}` : "";
+    kql = `DeviceProcessEvents
+| where Timestamp > ago(7d)
+${whereLine}
+| where FileName in~ ("powershell.exe", "pwsh.exe", "cmd.exe", "wmic.exe", "certutil.exe", "rundll32.exe", "mshta.exe")
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+| sort by Timestamp desc
+| take 100`;
+  } else {
+    const clauses = [];
+    if (ips.length) clauses.push(`IpAddress in (${ips.join(", ")})`);
+    if (hosts.length) clauses.push(`Computer has_any (${hosts.join(", ")})`);
+    if (accounts.length) clauses.push(`Account has_any (${accounts.join(", ")})`);
+    kql = `SecurityEvent
 | where TimeGenerated > ago(7d)
-| where ${ipClause} or Computer has "${host}"
+| where ${clauses.join(" or ")}
 | summarize Failed=countif(EventID == 4625),
             Success=countif(EventID == 4624),
             DistinctHosts=dcount(Computer),
             DistinctAccounts=dcount(Account)
             by IpAddress, Computer
-| extend AI_RedFlag = case(
+| extend RuleFlag = case(
     Failed >= 5 and Success >= 1, "CRITICAL: Brute Force + Successful Logon",
     DistinctHosts >= 2, "HIGH: Multi-Host Password Spray",
     Failed >= 20, "HIGH: High-Volume Auth Attack",
-    "MEDIUM: Anomalous Auth Activity"
+    "INFO: Auth Activity"
   )
 | sort by Success desc, Failed desc
 | take 100`;
+  }
 
   switchView("hunt-kql");
-
   const ed = document.getElementById("kql-editor");
   const nameEl = document.getElementById("save-hunt-name");
   const tsEl = document.getElementById("kql-timespan");
@@ -1237,7 +1273,8 @@ window.goHuntFromEntities = function (entities, mode = "smart", autoRun = true) 
   }
   if (nameEl) {
     const inc = incidentsCache.find(i => i.incident_id === selectedIncId);
-    nameEl.value = inc ? `${inc.ticket_number} - ${host} Hunt` : `${host} Hunt`;
+    const label = hosts[0]?.replace(/"/g, "") || ips[0]?.replace(/"/g, "") || "Entity";
+    nameEl.value = inc ? `${inc.ticket_number} - ${label} (${pivot})` : `${label} (${pivot})`;
   }
 
   if (autoRun) runKqlEditor();
@@ -1247,7 +1284,6 @@ async function loadTrendCombinations(incId, entities) {
   const badge = document.getElementById("trend-badge");
   const listEl = document.getElementById("trend-combo-list");
   if (!listEl) return;
-
   try {
     const d = await safeJsonFetch(`/api/incidents/${incId}/trend-combinations`, {
       method: "POST",
@@ -1262,7 +1298,7 @@ async function loadTrendCombinations(incId, entities) {
 
     if (badge) {
       badge.textContent = flagCount > 0
-        ? `AI RED FLAG · ${flagCount} Combination${flagCount === 1 ? "" : "s"} Matched`
+        ? `PATTERN FLAG · ${flagCount} Combination${flagCount === 1 ? "" : "s"} Matched`
         : `${combos.length} Combinations Checked`;
       badge.className = flagCount > 0
         ? "px-2 py-0.5 rounded text-[10px] bg-red-500/15 text-red-300 border border-red-500/40"
@@ -1274,7 +1310,7 @@ async function loadTrendCombinations(incId, entities) {
         <div class="flex flex-wrap items-center justify-between gap-2">
           <span class="font-semibold text-white">${escapeHtml(c.combination)}</span>
           <div class="flex items-center gap-2">
-            ${c.ai_red_flag ? `<span class="px-1.5 py-0.5 rounded text-[10px] bg-red-500/20 text-red-300 border border-red-500/40">AI RED FLAG</span>` : ""}
+            ${c.ai_red_flag ? `<span class="px-1.5 py-0.5 rounded text-[10px] bg-red-500/20 text-red-300 border border-red-500/40">PATTERN FLAG</span>` : ""}
             <span class="text-[11px] font-mono text-cyan-300">${c.match_count} hit(s)</span>
             <button type="button" data-kql="${escapeHtml(c.kql_proof || "")}" onclick="goHuntFromAlert(this.getAttribute('data-kql'))"
               class="px-2 py-0.5 rounded text-[10px] text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/20">
@@ -1599,7 +1635,7 @@ const notesHtml = (inc.work_notes || []).map(n => `
     class="w-full px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-slate-900/50 transition">
     <div class="flex flex-wrap items-center gap-2 text-[11px] font-mono">
       <span id="rag-chevron" class="text-amber-300">▸</span>
-      <span class="font-bold uppercase tracking-wider text-amber-300">↻ Previous Occurrences &amp; RAG</span>
+      <span class="font-bold uppercase tracking-wider text-amber-300">↻ Similar Past Cases (RAG · Embeddings &amp; Exact Matches)</span>
       <span id="rag-summary-pill" class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] text-slate-300">Scanning...</span>
     </div>
     <span class="text-[10px] font-mono text-amber-300/90" id="rag-toggle-label">Expand ▾</span>
@@ -1622,10 +1658,18 @@ const notesHtml = (inc.work_notes || []).map(n => `
     <div class="p-4 rounded-xl bg-[#070b14] border border-slate-800/80 space-y-2.5">
       <div class="flex flex-wrap items-center justify-between gap-2 pr-10">
         <div class="text-[11px] font-mono font-bold uppercase tracking-wider text-cyan-400">Extracted Entities &amp; Raw Telemetry</div>
-        <button type="button" onclick="goHuntFromEntities(window.currentIncidentEntities, 'smart')"
-          class="px-2.5 py-1 rounded text-[11px] font-medium bg-cyan-500/10 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/20 flex items-center gap-1">
-          ⚡ Go Hunt All (Smart + AI Red Flag)
-        </button>
+        <div class="flex items-center gap-1.5">
+          <select id="hunt-pivot-select"
+            class="bg-[#0b1221] border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-cyan-200 outline-none focus:border-cyan-500">
+            <option value="auth">Pivot: Auth (4624/4625)</option>
+            <option value="network">Pivot: Network Events</option>
+            <option value="process">Pivot: Process / LOLBins</option>
+          </select>
+          <button type="button" onclick="goHuntFromEntities(window.currentIncidentEntities, 'smart')"
+            class="px-2.5 py-1 rounded text-[11px] font-medium bg-cyan-500/10 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/20 flex items-center gap-1">
+            ⚡ Entity Pattern Hunt
+          </button>
+        </div>
       </div>
       <div id="entities-body" class="flex flex-wrap gap-2 text-xs font-mono text-slate-400">Loading entities...</div>
     </div>
@@ -1637,7 +1681,7 @@ const notesHtml = (inc.work_notes || []).map(n => `
         <div class="flex flex-wrap items-center gap-2">
           <span id="trend-chevron" class="text-amber-300">▸</span>
           <span class="text-xs font-semibold tracking-wider text-amber-300 uppercase">
-            Trend Analysis &amp; Entity Combinations
+            Entity &amp; Subnet Patterns Last 14 Days
           </span>
           <span id="trend-badge" class="px-2 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300 border border-slate-700">
             Analyzing...
@@ -3193,7 +3237,9 @@ function renderSmartModeTable() {
 
 async function openKqlSmartMode() {
   if (!(kqlLastResult.rows || []).length) return showToast("Run a KQL query first.", true);
-  document.getElementById("sm-row-count").textContent = `${kqlLastResult.rows.length} rows`;
+  const totalRows = (kqlLastResult.rows || []).length;
+  document.getElementById("sm-row-count").textContent =
+  totalRows > 80 ? `${totalRows} rows (AI checks first 80)` : `${totalRows} rows`;
   document.getElementById("kql-smart-modal").classList.remove("hidden");
   document.getElementById("sm-alert-filter").value = "";
   await populateSmartAlertDropdown("");
