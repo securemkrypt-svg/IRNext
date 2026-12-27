@@ -123,6 +123,8 @@ APT_SIGNATURES = [
     },
 ]
 
+
+
 def _cosine_similarity(v1: list[float], v2: list[float]) -> float:
     dot = sum(a * b for a, b in zip(v1, v2))
     norm1 = math.sqrt(sum(a * a for a in v1))
@@ -2395,6 +2397,103 @@ async def get_incident_report_data(incident_id: str):
         "work_notes": note_rows,
         "sandbox_jobs": sb_rows,
         "evidence_timeline": ev_rows,
+    }
+
+from itertools import combinations
+
+@app.post("/api/incidents/{incident_id}/trend-combinations")
+async def get_trend_combinations(incident_id: str, payload: dict):
+    entities = payload.get("entities", [])
+    lookback_days = int(payload.get("lookback_days", 14))
+
+    ips = [e["value"] for e in entities if e.get("kind") == "Ip"]
+    hosts = [e["value"] for e in entities if e.get("kind") == "Host"]
+    users = [e["value"] for e in entities if e.get("kind") == "Account"]
+
+    # Build /24 subnets for IP rotation checks
+    subnets = sorted({f"{'.'.join(ip.split('.')[:3])}.0/24" for ip in ips if ip.count(".") == 3})
+
+    combo_results = []
+    evidence_proofs = []
+
+    # 1. Check Host + IP Cluster
+    if hosts and ips:
+        res = await query_turso_combo(hosts=hosts, ips=ips, days=lookback_days)
+        combo_results.append({
+            "combination": f"Host ({hosts[0]}) + {len(ips)} IPs",
+            "match_count": res["count"],
+            "ticket_numbers": res["tickets"],
+            "ai_red_flag": res["count"] >= 3,
+            "flag_reason": "Repeated multi-IP targeting on same host" if res["count"] >= 3 else None,
+            "kql_proof": f'SecurityEvent | where TimeGenerated > ago({lookback_days}d) | where Computer has "{hosts[0]}" and IpAddress in ({", ".join(repr(i) for i in ips)}) | summarize count() by IpAddress, EventID'
+        })
+        evidence_proofs.append({
+            "type": "COMBO_TREND",
+            "title": f"Host + IP Cluster ({res['count']} hits)",
+            "source": "Turso DB + Sentinel KQL",
+            "summary": f"Matched tickets: {', '.join(res['tickets']) or 'None'}",
+            "raw": res
+        })
+
+    # 2. Check /24 Subnet Rotation
+    for subnet in subnets:
+        prefix = subnet.replace(".0/24", ".")
+        matching_ips = [ip for ip in ips if ip.startswith(prefix)]
+        if len(matching_ips) >= 1:
+            sub_res = await query_turso_subnet_prefix(prefix=prefix, days=lookback_days)
+            combo_results.append({
+                "combination": f"Subnet {subnet}",
+                "match_count": sub_res["count"],
+                "ticket_numbers": sub_res["tickets"],
+                "ai_red_flag": len(matching_ips) >= 2 or sub_res["count"] >= 3,
+                "flag_reason": "Multiple IPs from same /24 subnet" if len(matching_ips) >= 2 else None,
+                "kql_proof": f'SecurityEvent | where TimeGenerated > ago({lookback_days}d) | where IpAddress startswith "{prefix}" | summarize Attempts=count() by IpAddress, Computer'
+            })
+            if sub_res["count"] > 0:
+                evidence_proofs.append({
+                    "type": "SUBNET_PROOF",
+                    "title": f"Subnet {subnet} Recurrence ({sub_res['count']} incidents)",
+                    "source": "Turso DB (incident_entities)",
+                    "summary": f"IPs seen: {', '.join(matching_ips)} | Tickets: {', '.join(sub_res['tickets'])}",
+                    "raw": sub_res
+                })
+
+    # 3. Check Pairwise IP Co-Occurrence (related IPs appearing together in past incidents)
+    for ip_a, ip_b in combinations(ips, 2):
+        pair_res = await query_turso_combo(ips=[ip_a, ip_b], match_all=True, days=lookback_days)
+        if pair_res["count"] > 0:
+            combo_results.append({
+                "combination": f"Co-occurring IPs: {ip_a} + {ip_b}",
+                "match_count": pair_res["count"],
+                "ticket_numbers": pair_res["tickets"],
+                "ai_red_flag": True,
+                "flag_reason": "Repeated paired source IPs across incidents",
+                "kql_proof": f'SecurityEvent | where TimeGenerated > ago({lookback_days}d) | where IpAddress in ("{ip_a}", "{ip_b}") | summarize count() by Computer, IpAddress'
+            })
+            evidence_proofs.append({
+                "type": "IP_PAIR_PROOF",
+                "title": f"Co-occurrence: {ip_a} & {ip_b}",
+                "source": "Turso DB",
+                "summary": f"Co-occurred in {pair_res['count']} ticket(s): {', '.join(pair_res['tickets'])}",
+                "raw": pair_res
+            })
+
+    # 4. Check User/Account + IP (if Account entities exist)
+    if users and ips:
+        usr_res = await query_turso_combo(users=users, ips=ips, days=lookback_days)
+        combo_results.append({
+            "combination": f"Account ({users[0]}) + {len(ips)} IPs",
+            "match_count": usr_res["count"],
+            "ticket_numbers": usr_res["tickets"],
+            "ai_red_flag": usr_res["count"] >= 2,
+            "flag_reason": "Account targeted by multiple suspicious IPs" if usr_res["count"] >= 2 else None,
+            "kql_proof": f'SecurityEvent | where TimeGenerated > ago({lookback_days}d) | where Account has "{users[0]}" and IpAddress in ({", ".join(repr(i) for i in ips)})'
+        })
+
+    return {
+        "incident_id": incident_id,
+        "combinations": combo_results,
+        "evidence_proofs": evidence_proofs
     }
 
 @app.get("/api/intel/ip-reputation/{ip}")

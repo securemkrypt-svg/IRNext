@@ -1393,6 +1393,32 @@ function renderAiCard(raw) {
     </div>`;
 }
 
+function attachAllProofsToEvidence(proofs = []) {
+  const container = document.getElementById("evidence-proofs-list");
+  if (!container) return;
+
+  proofs.forEach(proof => {
+    const card = document.createElement("div");
+    card.className = "p-2.5 rounded border border-slate-700/80 bg-[#050d15] text-xs space-y-1";
+    card.innerHTML = `
+      <div class="flex items-center justify-between">
+        <span class="font-semibold text-cyan-300">[${proof.type}] ${proof.title}</span>
+        <span class="text-[10px] text-slate-400">${proof.source}</span>
+      </div>
+      <p class="text-slate-300">${proof.summary}</p>
+      <details class="mt-1">
+        <summary class="cursor-pointer text-[10px] text-indigo-300 hover:underline">
+          View Raw Proof / KQL
+        </summary>
+        <pre class="mt-1 p-2 rounded bg-black/50 text-[10px] text-slate-300 overflow-x-auto">${
+          typeof proof.raw === "string" ? proof.raw : JSON.stringify(proof.raw, null, 2)
+        }</pre>
+      </details>
+    `;
+    container.appendChild(card);
+  });
+}
+
 function selectIncident(incId) {
   selectedIncId = incId;
   renderIncidentQueue();
@@ -1485,6 +1511,59 @@ const notesHtml = (inc.work_notes || []).map(n => `
       <div id="entities-body" class="flex flex-wrap gap-2 text-xs font-mono text-slate-400">Loading entities...</div>
     </div>
 
+    <div class="rounded-lg border border-slate-700/80 bg-[#07111a] overflow-hidden mt-3">
+  <button onclick="toggleSection('trend-combo-body')"
+    class="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-800/30">
+    <div class="flex items-center gap-2">
+      <span class="text-xs font-semibold tracking-wider text-amber-300 uppercase">
+        ▸ Trend Analysis & Entity Combinations
+      </span>
+      <span id="trend-badge" class="px-2 py-0.5 rounded text-[10px] bg-red-500/15 text-red-300 border border-red-500/40">
+        AI RED FLAG · 3 Combinations Matched
+      </span>
+    </div>
+    <span class="text-[11px] text-slate-400">Expand ▾</span>
+  </button>
+
+  <div id="trend-combo-body" class="hidden border-t border-slate-800 p-4 space-y-2.5">
+    <!-- Dynamically populated combination rows -->
+    <div id="trend-combo-list" class="space-y-2"></div>
+    <button onclick="attachAllProofsToEvidence(currentTrendProofs)"
+      class="mt-2 px-3 py-1.5 rounded text-[11px] font-medium bg-indigo-500/15 text-indigo-300 border border-indigo-500/40 hover:bg-indigo-500/25">
+      + Attach All Related Proofs to Evidence
+    </button>
+  </div>
+</div>
+
+
+    <!-- Extracted Entities Header -->
+<div class="flex items-center justify-between mb-3">
+  <h3 class="text-xs font-semibold tracking-wider text-cyan-400 uppercase">
+    Extracted Entities & Raw Telemetry
+  </h3>
+  <button onclick="goHuntFromEntities(currentIncident.entities, 'smart')"
+    class="px-2.5 py-1 rounded text-[11px] font-medium bg-cyan-500/10 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/20 flex items-center gap-1">
+    ⚡ Go Hunt All (Smart + AI Red Flag)
+  </button>
+</div>
+
+<!-- Entity Chips with Inline Go Hunt Trigger -->
+<div class="flex flex-wrap gap-2 mb-3">
+  <!-- Example rendered chip -->
+  <div class="flex items-center gap-2 px-2.5 py-1.5 rounded-md border border-cyan-500/30 bg-[#0b1520] text-xs">
+    <span class="text-slate-400">Ip:</span>
+    <span class="text-white font-mono">143.92.48.166</span>
+    <span class="px-1.5 py-0.5 rounded text-[10px] border border-amber-500/40 text-amber-300 bg-amber-500/10">
+      Hosting/DC · Hong Kong
+    </span>
+    <button onclick="goHuntFromEntities([{kind:'Ip', value:'143.92.48.166'}], 'smart')"
+      title="Go Hunt this entity in Smart Mode"
+      class="ml-1 px-1.5 py-0.5 rounded text-[10px] text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/20">
+      Go Hunt ↗
+    </button>
+  </div>
+</div>
+
     <!-- Unified IR Lifecycle + Work Notes -->
     <div class="p-4 rounded-xl bg-[#070b14] border border-slate-800/80 space-y-4">
       <!-- Top Half: 6-Stage IR Lifecycle -->
@@ -1500,6 +1579,8 @@ const notesHtml = (inc.work_notes || []).map(n => `
           }).join("")}
         </div>
       </div>
+
+
 
       <!-- Subtle Divider -->
       <div class="border-t border-slate-800/80 pt-3 space-y-3">
