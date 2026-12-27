@@ -2401,6 +2401,69 @@ async def get_incident_report_data(incident_id: str):
 
 from itertools import combinations
 
+async def query_turso_combo(
+    hosts: Optional[list[str]] = None,
+    ips: Optional[list[str]] = None,
+    users: Optional[list[str]] = None,
+    match_all: bool = False,
+    days: int = 14,
+) -> dict:
+    await ensure_db()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    values = list(dict.fromkeys((hosts or []) + (ips or []) + (users or [])))
+    if not values:
+        return {"count": 0, "tickets": [], "incident_ids": []}
+
+    placeholders = ",".join("?" for _ in values)
+    having_sql = f"HAVING COUNT(DISTINCT ie.value) >= {len(values)}" if match_all else ""
+
+    rows = await turso_exec(
+        f"""
+        SELECT ir.incident_id, ir.ticket_number, ir.title, ir.severity,
+               COUNT(DISTINCT ie.value) AS matched_entities
+        FROM incident_entities ie
+        JOIN ir_lifecycle ir ON ie.incident_id = ir.incident_id
+        WHERE ie.value IN ({placeholders})
+          AND (ir.created_utc >= ? OR ir.created_utc IS NULL)
+        GROUP BY ir.incident_id
+        {having_sql}
+        ORDER BY ir.created_utc DESC
+        LIMIT 25
+        """,
+        values + [cutoff],
+    )
+    tickets = list(dict.fromkeys([r.get("ticket_number") or r["incident_id"][:8] for r in rows]))
+    return {
+        "count": len(rows),
+        "tickets": tickets,
+        "incident_ids": [r["incident_id"] for r in rows],
+    }
+
+
+async def query_turso_subnet_prefix(prefix: str, days: int = 14) -> dict:
+    await ensure_db()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    rows = await turso_exec(
+        """
+        SELECT DISTINCT ir.incident_id, ir.ticket_number, ie.value AS ip
+        FROM incident_entities ie
+        JOIN ir_lifecycle ir ON ie.incident_id = ir.incident_id
+        WHERE ie.kind = 'Ip'
+          AND ie.value LIKE ?
+          AND (ir.created_utc >= ? OR ir.created_utc IS NULL)
+        ORDER BY ir.created_utc DESC
+        LIMIT 50
+        """,
+        [f"{prefix}%", cutoff],
+    )
+    tickets = list(dict.fromkeys([r.get("ticket_number") or r["incident_id"][:8] for r in rows]))
+    unique_ips = list(dict.fromkeys([r["ip"] for r in rows if r.get("ip")]))
+    return {
+        "count": len(tickets),
+        "tickets": tickets,
+        "ips": unique_ips,
+    }
+
 @app.post("/api/incidents/{incident_id}/trend-combinations")
 async def get_trend_combinations(incident_id: str, payload: dict):
     entities = payload.get("entities", [])

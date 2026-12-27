@@ -1167,13 +1167,128 @@ async function loadVerdictCorrelation() {
         </div>`;
     }
 
+window.currentIncidentEntities = [];
+window.currentTrendProofs = [];
+
 function goHuntFromAlert(kqlText) {
   switchView("hunt-kql");
   const ed = document.getElementById("kql-editor");
-  ed.value = (kqlText || "").replace(/ago\([^)]+\)/i, "ago(24h)") + "\n| take 100";
+  if (!ed) return;
+
+  const clean = (kqlText || "").trim();
+  ed.value = clean
+    ? (clean.includes("| take ") ? clean : `${clean}\n| take 100`)
+    : `SecurityEvent\n| where TimeGenerated > ago(24h)\n| summarize count() by Computer, EventID\n| take 100`;
+
   syncKqlLineNumbers();
   lintKqlBestPractices();
+  ed.focus();
   runKqlEditor();
+}
+
+window.toggleTrendSection = function () {
+  const body = document.getElementById("trend-combo-body");
+  const chev = document.getElementById("trend-chevron");
+  const lbl = document.getElementById("trend-toggle-label");
+  if (!body) return;
+  const isHidden = body.classList.toggle("hidden");
+  if (chev) chev.textContent = isHidden ? "▸" : "▾";
+  if (lbl) lbl.textContent = isHidden ? "Expand ▾" : "Collapse ▴";
+};
+
+window.goHuntFromEntities = function (entities, mode = "smart", autoRun = true) {
+  const target = Array.isArray(entities) && entities.length
+    ? entities
+    : (window.currentIncidentEntities || []);
+
+  const ips = target.filter(e => e.kind === "Ip" && e.value).map(e => `"${e.value}"`);
+  const host = target.find(e => e.kind === "Host" && e.value)?.value || "Win-Victim-01";
+  const ipClause = ips.length ? `IpAddress in (${ips.join(", ")})` : `Computer has "${host}"`;
+
+  const kql = `SecurityEvent
+| where TimeGenerated > ago(7d)
+| where ${ipClause} or Computer has "${host}"
+| summarize Failed=countif(EventID == 4625),
+            Success=countif(EventID == 4624),
+            DistinctHosts=dcount(Computer),
+            DistinctAccounts=dcount(Account)
+            by IpAddress, Computer
+| extend AI_RedFlag = case(
+    Failed >= 5 and Success >= 1, "CRITICAL: Brute Force + Successful Logon",
+    DistinctHosts >= 2, "HIGH: Multi-Host Password Spray",
+    Failed >= 20, "HIGH: High-Volume Auth Attack",
+    "MEDIUM: Anomalous Auth Activity"
+  )
+| sort by Success desc, Failed desc
+| take 100`;
+
+  switchView("hunt-kql");
+
+  const ed = document.getElementById("kql-editor");
+  const nameEl = document.getElementById("save-hunt-name");
+  const tsEl = document.getElementById("kql-timespan");
+
+  if (ed) {
+    ed.value = kql;
+    if (tsEl) tsEl.value = "7d";
+    syncKqlLineNumbers();
+    lintKqlBestPractices();
+    ed.focus();
+  }
+  if (nameEl) {
+    const inc = incidentsCache.find(i => i.incident_id === selectedIncId);
+    nameEl.value = inc ? `${inc.ticket_number} - ${host} Hunt` : `${host} Hunt`;
+  }
+
+  if (autoRun) runKqlEditor();
+};
+
+async function loadTrendCombinations(incId, entities) {
+  const badge = document.getElementById("trend-badge");
+  const listEl = document.getElementById("trend-combo-list");
+  if (!listEl) return;
+
+  try {
+    const d = await safeJsonFetch(`/api/incidents/${incId}/trend-combinations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ entities, lookback_days: 14 }),
+    });
+    if (selectedIncId !== incId) return;
+
+    const combos = d.combinations || [];
+    window.currentTrendProofs = d.evidence_proofs || [];
+    const flagCount = combos.filter(c => c.ai_red_flag).length;
+
+    if (badge) {
+      badge.textContent = flagCount > 0
+        ? `AI RED FLAG · ${flagCount} Combination${flagCount === 1 ? "" : "s"} Matched`
+        : `${combos.length} Combinations Checked`;
+      badge.className = flagCount > 0
+        ? "px-2 py-0.5 rounded text-[10px] bg-red-500/15 text-red-300 border border-red-500/40"
+        : "px-2 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300 border border-slate-700";
+    }
+
+    listEl.innerHTML = combos.map(c => `
+      <div class="p-3 rounded-lg bg-[#050d15] border ${c.ai_red_flag ? "border-red-500/40" : "border-slate-800"} space-y-1.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="font-semibold text-white">${escapeHtml(c.combination)}</span>
+          <div class="flex items-center gap-2">
+            ${c.ai_red_flag ? `<span class="px-1.5 py-0.5 rounded text-[10px] bg-red-500/20 text-red-300 border border-red-500/40">AI RED FLAG</span>` : ""}
+            <span class="text-[11px] font-mono text-cyan-300">${c.match_count} hit(s)</span>
+            <button type="button" data-kql="${escapeHtml(c.kql_proof || "")}" onclick="goHuntFromAlert(this.getAttribute('data-kql'))"
+              class="px-2 py-0.5 rounded text-[10px] text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/20">
+              Go Hunt ↗
+            </button>
+          </div>
+        </div>
+        ${c.flag_reason ? `<div class="text-[11px] text-amber-300">${escapeHtml(c.flag_reason)}</div>` : ""}
+        <div class="text-[10px] font-mono text-slate-400">Tickets: ${escapeHtml((c.ticket_numbers || []).join(", ") || "None")}</div>
+      </div>`).join("") || `<div class="text-slate-500">No combination patterns found in the last 14 days.</div>`;
+  } catch (e) {
+    if (badge) badge.textContent = "Error";
+    listEl.innerHTML = `<div class="text-rose-400 text-xs">${escapeHtml(e.message)}</div>`;
+  }
 }
 
 function stageLetterBadge(stage) {
@@ -1505,65 +1620,41 @@ const notesHtml = (inc.work_notes || []).map(n => `
 
     <!-- Extracted Entities & Raw Telemetry -->
     <div class="p-4 rounded-xl bg-[#070b14] border border-slate-800/80 space-y-2.5">
-      <div class="flex items-center justify-between">
+      <div class="flex flex-wrap items-center justify-between gap-2 pr-10">
         <div class="text-[11px] font-mono font-bold uppercase tracking-wider text-cyan-400">Extracted Entities &amp; Raw Telemetry</div>
+        <button type="button" onclick="goHuntFromEntities(window.currentIncidentEntities, 'smart')"
+          class="px-2.5 py-1 rounded text-[11px] font-medium bg-cyan-500/10 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/20 flex items-center gap-1">
+          ⚡ Go Hunt All (Smart + AI Red Flag)
+        </button>
       </div>
       <div id="entities-body" class="flex flex-wrap gap-2 text-xs font-mono text-slate-400">Loading entities...</div>
     </div>
 
-    <div class="rounded-lg border border-slate-700/80 bg-[#07111a] overflow-hidden mt-3">
-  <button onclick="toggleSection('trend-combo-body')"
-    class="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-800/30">
-    <div class="flex items-center gap-2">
-      <span class="text-xs font-semibold tracking-wider text-amber-300 uppercase">
-        ▸ Trend Analysis & Entity Combinations
-      </span>
-      <span id="trend-badge" class="px-2 py-0.5 rounded text-[10px] bg-red-500/15 text-red-300 border border-red-500/40">
-        AI RED FLAG · 3 Combinations Matched
-      </span>
+    <!-- Trend Analysis & Entity Combinations (Expandable) -->
+    <div class="rounded-xl border border-slate-700/80 bg-[#07111a] overflow-hidden">
+      <button type="button" onclick="toggleTrendSection()"
+        class="w-full px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-slate-800/30 transition cursor-pointer">
+        <div class="flex flex-wrap items-center gap-2">
+          <span id="trend-chevron" class="text-amber-300">▸</span>
+          <span class="text-xs font-semibold tracking-wider text-amber-300 uppercase">
+            Trend Analysis &amp; Entity Combinations
+          </span>
+          <span id="trend-badge" class="px-2 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300 border border-slate-700">
+            Analyzing...
+          </span>
+        </div>
+        <span id="trend-toggle-label" class="text-[11px] text-slate-400">Expand ▾</span>
+      </button>
+
+      <div id="trend-combo-body" class="hidden border-t border-slate-800 p-4 space-y-2.5">
+        <div id="trend-combo-list" class="space-y-2 text-xs text-slate-400">Loading entity combinations...</div>
+        <button type="button" onclick="attachAllProofsToEvidence(window.currentTrendProofs)"
+          class="mt-2 px-3 py-1.5 rounded text-[11px] font-medium bg-indigo-500/15 text-indigo-300 border border-indigo-500/40 hover:bg-indigo-500/25">
+          + Attach All Related Proofs to Evidence
+        </button>
+      </div>
     </div>
-    <span class="text-[11px] text-slate-400">Expand ▾</span>
-  </button>
-
-  <div id="trend-combo-body" class="hidden border-t border-slate-800 p-4 space-y-2.5">
-    <!-- Dynamically populated combination rows -->
-    <div id="trend-combo-list" class="space-y-2"></div>
-    <button onclick="attachAllProofsToEvidence(currentTrendProofs)"
-      class="mt-2 px-3 py-1.5 rounded text-[11px] font-medium bg-indigo-500/15 text-indigo-300 border border-indigo-500/40 hover:bg-indigo-500/25">
-      + Attach All Related Proofs to Evidence
-    </button>
-  </div>
-</div>
-
-
-    <!-- Extracted Entities Header -->
-<div class="flex items-center justify-between mb-3">
-  <h3 class="text-xs font-semibold tracking-wider text-cyan-400 uppercase">
-    Extracted Entities & Raw Telemetry
-  </h3>
-  <button onclick="goHuntFromEntities(currentIncident.entities, 'smart')"
-    class="px-2.5 py-1 rounded text-[11px] font-medium bg-cyan-500/10 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/20 flex items-center gap-1">
-    ⚡ Go Hunt All (Smart + AI Red Flag)
-  </button>
-</div>
-
-<!-- Entity Chips with Inline Go Hunt Trigger -->
-<div class="flex flex-wrap gap-2 mb-3">
-  <!-- Example rendered chip -->
-  <div class="flex items-center gap-2 px-2.5 py-1.5 rounded-md border border-cyan-500/30 bg-[#0b1520] text-xs">
-    <span class="text-slate-400">Ip:</span>
-    <span class="text-white font-mono">143.92.48.166</span>
-    <span class="px-1.5 py-0.5 rounded text-[10px] border border-amber-500/40 text-amber-300 bg-amber-500/10">
-      Hosting/DC · Hong Kong
-    </span>
-    <button onclick="goHuntFromEntities([{kind:'Ip', value:'143.92.48.166'}], 'smart')"
-      title="Go Hunt this entity in Smart Mode"
-      class="ml-1 px-1.5 py-0.5 rounded text-[10px] text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/20">
-      Go Hunt ↗
-    </button>
-  </div>
-</div>
-
+    
     <!-- Unified IR Lifecycle + Work Notes -->
     <div class="p-4 rounded-xl bg-[#070b14] border border-slate-800/80 space-y-4">
       <!-- Top Half: 6-Stage IR Lifecycle -->
@@ -1590,6 +1681,7 @@ const notesHtml = (inc.work_notes || []).map(n => `
           <input id="note-input" type="text" placeholder="Document IOCs, KQL findings, host evidence, containment steps..." class="flex-1 bg-[#0b1221] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-cyan-500" />
           <button type="button" onclick="submitWorkNote('${inc.incident_id}')" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white">Post Note</button>
         </div>
+        <div id="evidence-proofs-list" class="space-y-2"></div>
         <div id="notes-container" class="space-y-2">${notesHtml}</div>
       </div>
     </div>
@@ -1681,8 +1773,11 @@ async function loadIncidentEntities(incId) {
   if (!el) return;
   try {
     const d = await safeJsonFetch(`/api/incidents/${incId}/entities`);
-    if (selectedIncId !== incId) return; // Ignore stale response if user switched tickets
+    if (selectedIncId !== incId) return;
     const list = d.entities || [];
+    window.currentIncidentEntities = list;
+    loadTrendCombinations(incId, list);
+
     if (!list.length) {
       el.innerHTML = `<span class="text-slate-500">No entities extracted.</span>`;
       return;
@@ -1692,8 +1787,10 @@ async function loadIncidentEntities(incId) {
       const repSpan = e.kind === "Ip"
         ? `<span id="ip-rep-${idx}" class="ml-1.5 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[9px] text-slate-400">Checking rep...</span>`
         : "";
+      const huntBtn = `<button type="button" onclick='goHuntFromEntities([${JSON.stringify({ kind: e.kind, value: e.value }).replace(/'/g, "&apos;")}], "smart")'
+        class="ml-1.5 px-1.5 py-0.5 rounded text-[9px] text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/20">Go Hunt ↗</button>`;
       return `<span class="inline-flex items-center px-2.5 py-1 rounded-lg bg-cyan-950/50 border border-cyan-500/40 text-cyan-200 text-[11px]">
-        ${escapeHtml(e.kind)}: <strong class="text-white ml-1">${escapeHtml(e.value)}</strong>${repSpan}
+        ${escapeHtml(e.kind)}: <strong class="text-white ml-1">${escapeHtml(e.value)}</strong>${repSpan}${huntBtn}
       </span>`;
     }).join("");
 
@@ -1707,7 +1804,6 @@ async function loadIncidentEntities(incId) {
 
     el.innerHTML = `<div class="flex flex-wrap gap-2 w-full">${pillsHtml}</div>${rawJsonHtml}`;
 
-    // Fetch IP Reputation asynchronously (backed by 24h Turso cache)
     list.forEach(async (e, idx) => {
       if (e.kind !== "Ip" || !e.value) return;
       const badgeEl = document.getElementById(`ip-rep-${idx}`);
