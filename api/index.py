@@ -2728,48 +2728,6 @@ async def get_trend_combinations(incident_id: str, payload: dict):
         "evidence_proofs": evidence_proofs
     }
 
-@app.get("/api/intel/ip-reputation/{ip}")
-async def get_ip_reputation(ip: str):
-    ip_clean = ip.strip()
-    if not _is_public_ip(ip_clean):
-        return {"ip": ip_clean, "is_private": True, "risk": "Internal", "isp": "Private Network"}
-
-    data = {"ip": ip_clean, "is_private": False, "country": "Unknown", "city": "", "isp": "", "as": "", "abuse_score": None, "risk": "Unknown"}
-    async with httpx.AsyncClient(timeout=8.0) as client:
-        try:
-            r = await client.get(f"http://ip-api.com/json/{ip_clean}?fields=status,country,city,isp,as,hosting,proxy")
-            if r.status_code == 200 and r.json().get("status") == "success":
-                j = r.json()
-                data.update({
-                    "country": j.get("country", ""),
-                    "city": j.get("city", ""),
-                    "isp": j.get("isp", ""),
-                    "as": j.get("as", ""),
-                    "is_proxy": bool(j.get("proxy")),
-                    "is_hosting": bool(j.get("hosting")),
-                })
-                if j.get("proxy") or j.get("hosting"):
-                    data["risk"] = "Suspicious (Proxy/Hosting)"
-                else:
-                    data["risk"] = "Low / Residential"
-        except Exception:
-            pass
-
-        abuse_key = os.getenv("ABUSEIPDB_API_KEY", "").strip()
-        if abuse_key:
-            try:
-                ar = await client.get(
-                    "https://api.abuseipdb.com/api/v2/check",
-                    headers={"Key": abuse_key, "Accept": "application/json"},
-                    params={"ipAddress": ip_clean, "maxAgeInDays": 90},
-                )
-                if ar.status_code == 200:
-                    score = ar.json().get("data", {}).get("abuseConfidenceScore", 0)
-                    data["abuse_score"] = score
-                    data["risk"] = "High Risk" if score >= 50 else ("Medium Risk" if score >= 15 else "Low Risk")
-            except Exception:
-                pass
-    return data
 
 # --- Localhost Frontend Serving ---
 @app.get("/", include_in_schema=False)
