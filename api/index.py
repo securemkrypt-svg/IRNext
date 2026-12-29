@@ -82,6 +82,13 @@ SLA_BY_SEVERITY = {"Critical": 15, "High": 15, "Medium": 60, "Low": 240, "Inform
 
 gemini_client = genai.Client(api_key=GEMINI_KEY) if GEMINI_KEY else None
 
+COST_ADMIN_EMAIL = "mohankrishnareddy7@gmail.com"
+_cost_sessions: dict[str, datetime] = {}  # token -> expiry (in-memory + Turso fallback)
+
+
+class CostOtpVerify(BaseModel):
+    code: str
+
 # Built-in MITRE ATT&CK -> APT Mapping Dictionary
 APT_SIGNATURES = [
     {
@@ -845,6 +852,167 @@ async def assign_incident_once(incident_id: str, body: AssignRequest, background
 
     background_tasks.add_task(_bg_sync_sentinel_comment, incident_id, comment_id, body.assignee, note_msg)
     return {"incident_id": incident_id, "assigned_to": body.assignee, "comment_id": comment_id}
+
+@app.post("/api/cost/request-otp")
+async def request_cost_otp():
+    await ensure_db()
+    code = f"{secrets.randbelow(1000000):06d}"
+    code_hash = hashlib.sha256(code.encode("utf-8")).hexdigest()
+    now_dt = datetime.now(timezone.utc)
+    expires_iso = (now_dt + timedelta(minutes=5)).isoformat()
+    otp_id = f"cost-otp-{str(uuid.uuid4())[:8]}"
+
+    await turso_exec(
+        "INSERT INTO access_otps (id, email, portal, code_hash, expires_at, used, created_at) VALUES (?, ?, 'cost', ?, ?, 0, ?)",
+        [otp_id, COST_ADMIN_EMAIL, code_hash, expires_iso, now_dt.isoformat()],
+    )
+    try:
+        await _send_otp_email(COST_ADMIN_EMAIL, code, "COST & QUOTA DASHBOARD")
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to send OTP email: {exc}")
+
+    return {"status": "sent", "sent_to": COST_ADMIN_EMAIL, "expires_in_seconds": 300}
+
+@app.post("/api/cost/verify-otp")
+async def verify_cost_otp(body: CostOtpVerify):
+    await ensure_db()
+    code_hash = hashlib.sha256(body.code.strip().encode("utf-8")).hexdigest()
+    rows = await turso_exec(
+        """SELECT id, code_hash, expires_at FROM access_otps
+           WHERE lower(email) = ? AND portal = 'cost' AND used = 0
+           ORDER BY created_at DESC LIMIT 1""",
+        [COST_ADMIN_EMAIL.lower()],
+    )
+    if not rows:
+        raise HTTPException(status_code=400, detail="No active OTP found. Request a new code.")
+
+    otp = rows[0]
+    exp_dt = datetime.fromisoformat(otp["expires_at"].replace("Z", "+00:00"))
+    if datetime.now(timezone.utc) > exp_dt:
+        raise HTTPException(status_code=400, detail="OTP expired. Request a new code.")
+    if otp["code_hash"] != code_hash:
+        raise HTTPException(status_code=400, detail="Invalid OTP code.")
+
+    await turso_exec("UPDATE access_otps SET used = 1 WHERE id = ?", [otp["id"]])
+
+    # Issue a 1-hour session token for the Cost tab
+    token = secrets.token_urlsafe(32)
+    _cost_sessions[token] = datetime.now(timezone.utc) + timedelta(hours=1)
+    return {"verified": True, "cost_token": token, "expires_in_seconds": 3600}
+
+@app.get("/api/intel/cost-analyzer")
+async def get_cost_and_quota_analyzer(x_cost_token: str = Header(default="")):
+    exp = _cost_sessions.get(x_cost_token)
+    if not exp or datetime.now(timezone.utc) > exp:
+        raise HTTPException(status_code=401, detail="Cost tab locked. OTP verification required.")
+
+    kql = """
+    Usage
+    | where TimeGenerated >= startofmonth(now())
+    | where IsBillable == true
+    | summarize BillableMB = sum(Quantity) by DataType
+    | extend BillableGB = round(BillableMB / 1000.0, 4)
+    | sort by BillableGB desc
+    """
+    try:
+        rows = await run_kql(kql, timespan="P31D")
+    except Exception:
+        rows = []
+
+    total_gb_used = round(sum(float(r.get("BillableGB") or 0) for r in rows), 3)
+    free_limit_gb = 5.0
+    remaining_gb = round(max(0.0, free_limit_gb - total_gb_used), 3)
+    used_pct = round(min(100.0, (total_gb_used / free_limit_gb) * 100), 1)
+
+    now = datetime.now(timezone.utc)
+    day_of_month = max(1, now.day)
+    days_in_month = 31 if now.month in (1, 3, 5, 7, 8, 10, 12) else (28 if now.month == 2 else 30)
+    days_left_in_month = max(0, days_in_month - now.day)
+
+    avg_daily_gb = round(total_gb_used / day_of_month, 4)
+    projected_gb = round(avg_daily_gb * days_in_month, 2)
+
+    sub_expiry_str = os.getenv("AZURE_STUDENT_EXPIRY_DATE", "").strip()
+    days_left_student = None
+    if sub_expiry_str:
+        try:
+            exp_dt = datetime.fromisoformat(f"{sub_expiry_str}T00:00:00+00:00")
+            days_left_student = max(0, (exp_dt - now).days)
+        except Exception:
+            pass
+
+    credit_budget_usd = float(os.getenv("AZURE_STUDENT_CREDIT_USD", "100"))
+    est_overage_gb = max(0.0, total_gb_used - free_limit_gb)
+    est_overage_usd = round(est_overage_gb * 2.30, 2)
+
+    actual_spend_usd = None
+    try:
+        arm_token = await get_azure_token("https://management.azure.com/.default")
+        cm_url = (
+            f"https://management.azure.com/subscriptions/{SUB_ID}"
+            "/providers/Microsoft.CostManagement/query?api-version=2023-11-01"
+        )
+        cm_payload = {
+            "type": "ActualCost",
+            "timeframe": "MonthToDate",
+            "dataset": {
+                "granularity": "None",
+                "aggregation": {"totalCost": {"name": "Cost", "function": "Sum"}},
+            },
+        }
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            cm_resp = await client.post(
+                cm_url,
+                headers={"Authorization": f"Bearer {arm_token}", "Content-Type": "application/json"},
+                json=cm_payload,
+            )
+            if cm_resp.status_code == 200:
+                cm_rows = cm_resp.json().get("properties", {}).get("rows", [])
+                if cm_rows:
+                    actual_spend_usd = round(float(cm_rows[0][0]), 2)
+    except Exception:
+        pass
+
+    recommendations = []
+    if projected_gb > free_limit_gb:
+        recommendations.append({
+            "level": "warning",
+            "title": "Projected to exceed 5 GB/month free tier",
+            "action": f"At {avg_daily_gb} GB/day, you'll hit ~{projected_gb} GB this month. Filter noisy EventIDs in your Data Collection Rule (DCR).",
+        })
+    if rows and float(rows[0].get("BillableGB") or 0) > 1.0:
+        top_tbl = rows[0].get("DataType")
+        recommendations.append({
+            "level": "info",
+            "title": f"Top consumer: {top_tbl} ({rows[0].get('BillableGB')} GB)",
+            "action": f"Consider setting a DCR transform or reducing collection frequency for {top_tbl} to preserve credits.",
+        })
+    recommendations.append({
+        "level": "safe",
+        "title": "Keep lab VMs deallocated when idle",
+        "action": "Use your VM-1 / Win-Victim-01 power toggle when not actively simulating attacks to keep compute burn near $0.",
+    })
+
+    return {
+        "month_to_date": {
+            "billable_gb_used": total_gb_used,
+            "free_limit_gb": free_limit_gb,
+            "remaining_free_gb": remaining_gb,
+            "used_pct": used_pct,
+            "avg_daily_gb": avg_daily_gb,
+            "projected_month_gb": projected_gb,
+            "days_left_in_month": days_left_in_month,
+        },
+        "credits": {
+            "student_credit_usd": credit_budget_usd,
+            "actual_spend_mtd_usd": actual_spend_usd,
+            "est_log_overage_usd": est_overage_usd,
+            "days_left_student": days_left_student,
+        },
+        "top_tables": rows[:8],
+        "recommendations": recommendations,
+    }
+
 
 @app.post("/api/incidents/{incident_id}/notes")
 async def add_nonblocking_work_note(incident_id: str, body: WorkNoteRequest, background_tasks: BackgroundTasks):

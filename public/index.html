@@ -179,6 +179,14 @@
         </button>
       </div>
 
+      <div class="space-y-1">
+        <div class="sidebar-label px-2 text-[10px] font-mono uppercase text-slate-500">07 · FinOps</div>
+        <button type="button" onclick="switchView('cost')" title="Cost & Quota (OTP Locked)" id="nav-cost"
+          class="nav-item w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs text-slate-300 hover:bg-slate-800">
+          <i data-lucide="wallet" class="w-4 h-4 shrink-0"></i>
+          <span class="sidebar-label truncate">Cost &amp; Quota</span>
+        </button>
+      </div>
 
     </nav>
     <div class="p-2.5 border-t border-slate-800/80 space-y-2">
@@ -850,6 +858,103 @@
     </div>
   </div>
 </main>
+<!-- 07 · COST & QUOTA (OTP-LOCKED TO OWNER) -->
+<main id="view-cost" class="hidden flex-1 overflow-y-auto p-6 max-w-6xl space-y-5">
+  <!-- Locked State (OTP Gate) -->
+  <div id="cost-lock-screen" class="max-w-md mx-auto mt-16 bg-[#0b1221] border border-cyan-500/40 rounded-2xl p-6 space-y-4 text-xs shadow-2xl">
+    <div class="flex items-center gap-2.5">
+      <div class="p-2 rounded-lg bg-cyan-950/70 border border-cyan-500/40 text-cyan-300">
+        <i data-lucide="lock" class="w-4 h-4"></i>
+      </div>
+      <div>
+        <h2 class="text-sm font-bold text-white uppercase tracking-wider">Cost &amp; Quota Locked</h2>
+        <p class="text-[10px] font-mono text-slate-400">OTP verification required for mohankrishnareddy7@gmail.com</p>
+      </div>
+    </div>
+
+    <div id="cost-otp-step1" class="space-y-3">
+      <button type="button" id="cost-send-btn" onclick="sendCostOtp()"
+        class="w-full py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-semibold transition">
+        Send 6-Digit OTP to Email
+      </button>
+    </div>
+
+    <div id="cost-otp-step2" class="hidden space-y-3">
+      <div class="text-slate-300 font-mono text-[11px]">
+        Enter the code sent to <span class="text-cyan-300">mohankrishnareddy7@gmail.com</span>:
+      </div>
+      <input id="cost-otp-input" type="text" maxlength="6" placeholder="123456"
+        onkeydown="if(event.key==='Enter') verifyCostOtp()"
+        class="w-full bg-[#070b14] border border-slate-700 rounded-lg px-3 py-2 text-center text-base font-mono tracking-widest text-emerald-300 outline-none focus:border-emerald-500" />
+      <div class="flex gap-2">
+        <button type="button" id="cost-verify-btn" onclick="verifyCostOtp()"
+          class="flex-1 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition">
+          Unlock Cost Tab
+        </button>
+        <button type="button" onclick="sendCostOtp()"
+          class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300">
+          Resend
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Unlocked State (Actual Cost Dashboard) -->
+  <div id="cost-dashboard-content" class="hidden space-y-5">
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-4">
+      <div>
+        <h2 class="text-lg font-bold text-white flex items-center gap-2">
+          <i data-lucide="wallet" class="w-5 h-5 text-emerald-400"></i>
+          Azure Student Cost &amp; Quota Analyzer
+        </h2>
+        <p class="text-xs font-mono text-slate-400">Live KQL Usage table (billable GB) + Student credit guardrails</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <button type="button" onclick="loadCostAnalyzer()"
+          class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-mono text-emerald-300">
+          ↻ Refresh Quota
+        </button>
+        <button type="button" onclick="lockCostTab()"
+          class="px-3 py-1.5 rounded-lg bg-rose-950/50 hover:bg-rose-950 border border-rose-500/40 text-xs font-mono text-rose-300 flex items-center gap-1.5">
+          <i data-lucide="lock" class="w-3.5 h-3.5"></i> Lock
+        </button>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+      <div class="p-4 rounded-xl bg-[#0b1221] border border-slate-800">
+        <div class="text-[10px] font-mono uppercase text-slate-400">Free Data Left (5 GB/mo)</div>
+        <div id="ca-gb-left" class="text-2xl font-bold text-emerald-400 mt-1">-- GB</div>
+        <div id="ca-gb-sub" class="text-[10px] font-mono text-slate-500 mt-0.5">0 / 5 GB used</div>
+      </div>
+      <div class="p-4 rounded-xl bg-[#0b1221] border border-slate-800">
+        <div class="text-[10px] font-mono uppercase text-slate-400">Projected Month</div>
+        <div id="ca-proj-gb" class="text-2xl font-bold text-cyan-300 mt-1">-- GB</div>
+        <div id="ca-daily-sub" class="text-[10px] font-mono text-slate-500 mt-0.5">Avg: -- GB/day</div>
+      </div>
+      <div class="p-4 rounded-xl bg-[#0b1221] border border-slate-800">
+        <div class="text-[10px] font-mono uppercase text-slate-400">Month-to-Date Spend</div>
+        <div id="ca-spend" class="text-2xl font-bold text-amber-300 mt-1">--</div>
+        <div id="ca-credit-sub" class="text-[10px] font-mono text-slate-500 mt-0.5">Of $100 student credit</div>
+      </div>
+      <div class="p-4 rounded-xl bg-[#0b1221] border border-slate-800">
+        <div class="text-[10px] font-mono uppercase text-slate-400">Days Remaining</div>
+        <div id="ca-days" class="text-2xl font-bold text-indigo-300 mt-1">--</div>
+        <div id="ca-days-sub" class="text-[10px] font-mono text-slate-500 mt-0.5">In current billing cycle</div>
+      </div>
+    </div>
+
+    <div class="w-full h-2.5 rounded-full bg-slate-900 overflow-hidden border border-slate-800">
+      <div id="ca-bar" class="h-full bg-emerald-500 transition-all duration-300" style="width: 0%;"></div>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+      <div id="ca-tables" class="bg-[#0b1221] border border-slate-800 rounded-xl p-4 space-y-2 font-mono text-[11px] text-slate-300"></div>
+      <div id="ca-recs" class="bg-[#0b1221] border border-slate-800 rounded-xl p-4 space-y-2 text-[11px]"></div>
+    </div>
+  </div>
+</main>
+
   </div>
 
   <!-- TOAST -->
@@ -879,7 +984,71 @@
   { id: "sandbox", label: "05 · Hybrid Sandbox" },
   { id: "intel-news", label: "06 · OSINT & Attack News" },
   { id: "intel-ti", label: "06 · TI (IP Reputation Cache)" },
+  { id: "cost", label: "07 · Cost & Quota (OTP)" }
 ];
+
+
+async function loadCostAnalyzer() {
+  try {
+    const d = await safeJsonFetch("/api/intel/cost-analyzer", {
+      headers: { "x-cost-token": costSessionToken },
+    });
+    const m = d.month_to_date || {};
+    const c = d.credits || {};
+
+    document.getElementById("ca-gb-left").textContent = `${m.remaining_free_gb ?? "--"} GB`;
+    document.getElementById("ca-gb-sub").textContent = `${m.billable_gb_used ?? 0} / ${m.free_limit_gb ?? 5} GB used (${m.used_pct ?? 0}%)`;
+
+    document.getElementById("ca-proj-gb").textContent = `${m.projected_month_gb ?? "--"} GB`;
+    document.getElementById("ca-daily-sub").textContent = `Avg: ${m.avg_daily_gb ?? 0} GB/day`;
+
+    document.getElementById("ca-spend").textContent =
+      c.actual_spend_mtd_usd !== null && c.actual_spend_mtd_usd !== undefined
+        ? `$${c.actual_spend_mtd_usd}`
+        : `~$${c.est_log_overage_usd ?? 0}`;
+    document.getElementById("ca-credit-sub").textContent = `Of $${c.student_credit_usd ?? 100} student credit`;
+
+    document.getElementById("ca-days").textContent =
+      c.days_left_student !== null && c.days_left_student !== undefined
+        ? `${c.days_left_student}d`
+        : `${m.days_left_in_month ?? "--"}d`;
+    document.getElementById("ca-days-sub").textContent =
+      c.days_left_student !== null && c.days_left_student !== undefined
+        ? `Student credit (${m.days_left_in_month ?? 0}d left in month)`
+        : "Left in current month";
+
+    const bar = document.getElementById("ca-bar");
+    bar.style.width = `${m.used_pct ?? 0}%`;
+    bar.className = `h-full transition-all duration-300 ${
+      (m.used_pct ?? 0) >= 85 ? "bg-rose-500" : (m.used_pct ?? 0) >= 60 ? "bg-amber-400" : "bg-emerald-500"
+    }`;
+
+    document.getElementById("ca-tables").innerHTML =
+      `<div class="text-[10px] uppercase text-slate-400 mb-1">Top Billable Tables (MTD)</div>` +
+      ((d.top_tables || []).map(t =>
+        `<div class="flex justify-between px-2.5 py-1 rounded bg-[#070b14] border border-slate-800">
+          <span class="text-cyan-300">${escapeHtml(t.DataType)}</span>
+          <span>${t.BillableGB} GB</span>
+        </div>`
+      ).join("") || `<div class="text-slate-500">No billable ingestion recorded yet this month.</div>`);
+
+    document.getElementById("ca-recs").innerHTML =
+      `<div class="text-[10px] font-mono uppercase text-slate-400 mb-1">Cost Recommendations</div>` +
+      (d.recommendations || []).map(r => {
+        const cls = r.level === "warning" ? "border-amber-500/40 text-amber-200" : "border-slate-800 text-slate-300";
+        return `<div class="p-2 rounded bg-[#070b14] border ${cls}">
+          <div class="font-semibold">${escapeHtml(r.title)}</div>
+          <div class="opacity-80 mt-0.5">${escapeHtml(r.action)}</div>
+        </div>`;
+      }).join("");
+  } catch (e) {
+    if (String(e.message).includes("401") || String(e.message).toLowerCase().includes("locked")) {
+      lockCostTab();
+    } else {
+      showToast(e.message, true);
+    }
+  }
+}
 
 function openCmdPalette() {
   document.getElementById("cmd-palette").classList.remove("hidden");
@@ -960,6 +1129,7 @@ updateSidebarHealth();
       if (v === "explorer") loadExplorerTables();
       if (v === "sandbox") loadSandboxHistory();
       if (v === "intel-ti") loadTiCache();
+      if (v === "cost") openCostTab();
     }
 
     function toggleCustomDateInputs() {
@@ -3697,6 +3867,68 @@ async function copyAccessCred(elementId, btn) {
     showToast("Failed to copy. Select and copy manually.", true);
   }
 }
+
+let costSessionToken = sessionStorage.getItem("mkrypt_cost_token") || "";
+
+function openCostTab() {
+  if (costSessionToken) {
+    document.getElementById("cost-lock-screen").classList.add("hidden");
+    document.getElementById("cost-dashboard-content").classList.remove("hidden");
+    loadCostAnalyzer();
+  } else {
+    document.getElementById("cost-lock-screen").classList.remove("hidden");
+    document.getElementById("cost-dashboard-content").classList.add("hidden");
+    document.getElementById("cost-otp-step1").classList.remove("hidden");
+    document.getElementById("cost-otp-step2").classList.add("hidden");
+    document.getElementById("cost-otp-input").value = "";
+  }
+  if (window.lucide) lucide.createIcons();
+}
+
+function lockCostTab() {
+  costSessionToken = "";
+  sessionStorage.removeItem("mkrypt_cost_token");
+  openCostTab();
+  showToast("Cost & Quota tab locked.");
+}
+
+async function sendCostOtp() {
+  const btn = document.getElementById("cost-send-btn");
+  if (btn) { btn.disabled = true; btn.textContent = "Sending OTP..."; }
+  try {
+    await safeJsonFetch("/api/cost/request-otp", { method: "POST" });
+    document.getElementById("cost-otp-step1").classList.add("hidden");
+    document.getElementById("cost-otp-step2").classList.remove("hidden");
+    showToast("6-digit OTP sent to mohankrishnareddy7@gmail.com");
+  } catch (e) {
+    showToast(e.message, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Send 6-Digit OTP to Email"; }
+  }
+}
+
+async function verifyCostOtp() {
+  const code = document.getElementById("cost-otp-input").value.trim();
+  if (code.length !== 6) return showToast("Enter the 6-digit OTP code.", true);
+  const btn = document.getElementById("cost-verify-btn");
+  if (btn) { btn.disabled = true; btn.textContent = "Verifying..."; }
+  try {
+    const res = await safeJsonFetch("/api/cost/verify-otp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    });
+    costSessionToken = res.cost_token;
+    sessionStorage.setItem("mkrypt_cost_token", costSessionToken);
+    openCostTab();
+    showToast("Cost & Quota unlocked.");
+  } catch (e) {
+    showToast(e.message, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Unlock Cost Tab"; }
+  }
+}
+
   </script>
 <!-- FEEDBACK FLOATING BUTTON & OVERLAY (BOTTOM RIGHT) -->
 <div id="feedback-widget" class="fixed bottom-5 right-5 z-40 flex flex-col items-end gap-2.5">
