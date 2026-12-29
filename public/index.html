@@ -612,6 +612,7 @@
       </div>
       <div id="cy-container" class="h-[460px] bg-slate-900 border border-slate-800 rounded-xl"></div>
     </main>
+   
 
     <!-- 03 · HUNT: IOC LOOKUP -->
     <main id="view-hunt-ioc" class="hidden flex-1 overflow-y-auto p-6 max-w-5xl space-y-4">
@@ -1844,6 +1845,23 @@ function selectIncident(incId) {
       <div id="entities-body" class="flex flex-wrap gap-2 text-xs font-mono text-slate-400">Loading entities...</div>
     </div>
 
+    <!-- Investigation Relation Graph -->
+    <div class="rounded-xl bg-[#070b14] border border-slate-800/80 p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="font-bold uppercase tracking-wider text-cyan-400 mr-1">Relation Graph</span>
+          <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">Start</span>
+          <span class="px-2 py-0.5 rounded bg-sky-950/70 text-sky-300 border border-sky-500/40">Intent</span>
+          <span class="px-2 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-500/40">Fact</span>
+          <span class="px-2 py-0.5 rounded bg-rose-950/70 text-rose-300 border border-rose-500/40">Vulnerability</span>
+          <span class="px-2 py-0.5 rounded bg-purple-950/70 text-purple-300 border border-purple-500/40">Hint (HITL)</span>
+          <span class="px-2 py-0.5 rounded bg-teal-950/70 text-teal-300 border border-teal-500/40">Digest</span>
+        </div>
+        <span class="text-slate-500">spawns · yields · proves</span>
+      </div>
+      <div id="relation-graph-container" class="relative overflow-x-auto min-h-[200px] py-1"></div>
+    </div>
+
     <!-- Trend Analysis & Entity Combinations (Expandable) -->
     <div class="rounded-xl border border-slate-700/80 bg-[#07111a] overflow-hidden">
       <button type="button" onclick="toggleTrendSection()"
@@ -1905,6 +1923,7 @@ function selectIncident(incId) {
 
   loadPrevOccurrences(inc.incident_id);
   loadIncidentEntities(inc.incident_id);
+  loadIncidentRelationGraph(inc.incident_id);
 }
 
 async function loadPrevOccurrences(incId) {
@@ -2463,29 +2482,6 @@ function toggleRagHistoryPanel() {
       try {
         const d = await safeJsonFetch("/api/hunt/translate-query", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source_dialect: src, target_dialect: tgt, query: q }) });
         document.getElementById("qb-out").value = d.translated_query;
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function loadEntity360() {
-      const val = document.getElementById("e360-input").value.trim();
-      if (!val) return;
-      try {
-        const d = await safeJsonFetch(`/api/entities/360?value=${encodeURIComponent(val)}`);
-        const elements = [
-          ...d.nodes.map(n => ({ data: { id: n.id, label: n.label, type: n.type } })),
-          ...d.edges.map(e => ({ data: { source: e.source, target: e.target, label: e.label } })),
-        ];
-        if (cyInstance) cyInstance.destroy();
-        cyInstance = cytoscape({
-          container: document.getElementById("cy-container"),
-          elements,
-          style: [
-            { selector: "node", style: { "background-color": "#06b6d4", "label": "data(label)", "color": "#f8fafc", "font-size": "10px" } },
-            { selector: "node[type='Incident']", style: { "background-color": "#f43f5e" } },
-            { selector: "edge", style: { "width": 2, "line-color": "#475569", "target-arrow-color": "#475569", "target-arrow-shape": "triangle" } },
-          ],
-          layout: { name: "cose" },
-        });
       } catch (e) { showToast(e.message, true); }
     }
 
@@ -3564,6 +3560,54 @@ async function downloadIncidentPdfReport(incId) {
     const parsedAi = parseMarkdownReportToStructured(inc.ai_analysis || "");
     const mitre = inc.mitre_tactics_list || (parsedAi ? parsedAi.tactics : []);
 
+    let relGraph = { nodes: [], edges: [] };
+    try {
+      relGraph = await safeJsonFetch(`/api/incidents/${incId}/relation-graph`);
+    } catch {
+      relGraph = { nodes: [], edges: [] };
+    }
+
+    const taggedEntitySet = new Set(
+      entities.map(e => String(e.value || "").trim().toLowerCase()).filter(Boolean)
+    );
+    const rgCols = [0, 1, 2, 3].map(c => (relGraph.nodes || []).filter(n => n.col === c));
+    const rgTypeColor = {
+      Start: "#475569",
+      Intent: "#0284c7",
+      Fact: "#d97706",
+      Vulnerability: "#e11d48",
+      Hint: "#9333ea",
+      Digest: "#0d9488",
+    };
+    const rgColTitles = ["Start · Trigger", "Intent · Entities", "Fact / Finding / HITL", "Digest · Verdict"];
+
+    const relationGraphHtml = (relGraph.nodes || []).length ? `
+      <div style="margin-bottom:6px; font-size:10px; color:#475569;">
+        <strong>*</strong> Entity directly related to the tagged case (${escapeHtml(inc.ticket_number || incId)}).
+      </div>
+      <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; page-break-inside:avoid;">
+        ${rgCols.map((colNodes, ci) => `
+          <div style="border:1px solid #e2e8f0; border-radius:6px; padding:6px; background:#f8fafc;">
+            <div style="font-size:9px; font-weight:700; text-transform:uppercase; color:#64748b; margin-bottom:6px;">
+              ${rgColTitles[ci]}
+            </div>
+            ${colNodes.map(n => {
+              const isTagged = n.type === "Intent" && taggedEntitySet.has(String(n.body || "").trim().toLowerCase());
+              const star = isTagged ? `<span style="color:#0284c7; font-weight:900; margin-left:2px;">*</span>` : "";
+              const accent = rgTypeColor[n.type] || "#475569";
+              return `
+                <div style="border:1px solid #cbd5e1; border-left:3px solid ${accent}; border-radius:4px; padding:5px 6px; margin-bottom:5px; background:#ffffff;">
+                  <div style="display:flex; justify-content:space-between; font-size:8px; font-weight:700; color:${accent}; text-transform:uppercase;">
+                    <span>${escapeHtml(n.type)}</span>
+                    <span>${escapeHtml(n.badge || "")}</span>
+                  </div>
+                  <div style="font-size:10px; font-weight:700; color:#0f172a; margin-top:2px;">${escapeHtml(n.title)}${star}</div>
+                  <div style="font-size:9px; color:#334155; word-break:break-word; margin-top:1px;">${escapeHtml(n.body)}${star}</div>
+                </div>`;
+            }).join("") || `<div style="font-size:9px; color:#94a3b8;">—</div>`}
+          </div>`).join("")}
+      </div>` : `<div style="color:#64748b; font-size:11px;">No relation graph nodes recorded for this incident.</div>`;
+
     const fmtMin = v => (v === null || v === undefined ? "--" : `${v} min`);
 
     const aiRenderedHtml = parsedAi ? `
@@ -3689,7 +3733,10 @@ async function downloadIncidentPdfReport(incId) {
       </tbody>
     </table>
 
-    <h2>6. Work Notes &amp; Attached Evidence Screenshots (${notes.length})</h2>
+    <h2>6. Investigation Relation Graph</h2>
+    ${relationGraphHtml}
+
+    <h2>7. Work Notes &amp; Attached Evidence Screenshots (${notes.length})</h2>
     ${notes.map(n => `
       <div class="note-card">
         <div style="display:flex; justify-content:space-between; font-size:11px; margin-bottom:4px;">
@@ -3711,8 +3758,11 @@ async function downloadIncidentPdfReport(incId) {
     win.document.open();
     win.document.write(html);
     win.document.close();
-  } catch (e) { showToast(e.message, true); }
+  } catch (e) {
+    showToast(e.message, true);
+  }
 }
+
 
 async function loadTiCache() {
   const tbody = document.getElementById("ti-cache-tbody");
@@ -3926,6 +3976,98 @@ async function verifyCostOtp() {
     showToast(e.message, true);
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = "Unlock Cost Tab"; }
+  }
+}
+
+function renderRelationGraph(containerId, graphData) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  const nodes = graphData.nodes || [];
+  if (!nodes.length) {
+    el.innerHTML = `<div class="text-xs font-mono text-slate-500 p-4">No relation graph data found.</div>`;
+    return;
+  }
+
+  const typeStyles = {
+    Start: "border-slate-600/70 text-slate-200 bg-slate-900/90",
+    Intent: "border-sky-500/50 text-sky-200 bg-[#0b1628]",
+    Fact: "border-amber-500/50 text-amber-200 bg-[#1a1409]",
+    Vulnerability: "border-rose-500/60 text-rose-200 bg-[#1e0d14]",
+    Hint: "border-purple-500/50 text-purple-200 bg-[#160f24]",
+    Digest: "border-teal-500/50 text-teal-200 bg-[#081c1a]",
+  };
+  const colTitles = ["Start · Trigger", "Intent · Entities / Pivots", "Fact / Vulnerability / HITL", "Digest · Verdict"];
+  const cols = [0, 1, 2, 3].map(c => nodes.filter(n => n.col === c));
+
+  el.innerHTML = `
+    <div class="grid grid-cols-4 gap-4 min-w-[780px] items-start">
+      ${cols.map((colNodes, ci) => `
+        <div class="space-y-2.5">
+          <div class="text-[9px] font-mono uppercase tracking-wider text-slate-500 px-1">${colTitles[ci]}</div>
+          ${colNodes.map(n => `
+            <div data-node-id="${escapeHtml(n.id)}"
+              class="rounded-xl border p-3 shadow-lg ${typeStyles[n.type] || typeStyles.Start} space-y-1.5">
+              <div class="flex items-center justify-between gap-2 text-[10px] font-mono">
+                <span class="font-bold uppercase tracking-wider">${escapeHtml(n.type)}</span>
+                <span class="px-1.5 py-0.5 rounded bg-black/40 border border-white/10 text-[9px]">${escapeHtml(n.badge || "")}</span>
+              </div>
+              <div class="text-xs font-semibold text-white break-words">${escapeHtml(n.title)}</div>
+              <div class="text-[10px] font-mono opacity-85 leading-snug break-words">${escapeHtml(n.body)}</div>
+            </div>`).join("") || `<div class="text-[10px] font-mono text-slate-600 px-1">—</div>`}
+        </div>`).join("")}
+    </div>`;
+}
+
+async function loadIncidentRelationGraph(incId) {
+  const el = document.getElementById("relation-graph-container");
+  if (!el) return;
+  el.innerHTML = `<div class="text-xs font-mono text-slate-500 p-2">Building relation graph...</div>`;
+  try {
+    const data = await safeJsonFetch(`/api/incidents/${incId}/relation-graph`);
+    if (selectedIncId !== incId) return;
+    renderRelationGraph("relation-graph-container", data);
+  } catch (e) {
+    el.innerHTML = `<div class="text-xs font-mono text-rose-400 p-2">${escapeHtml(e.message)}</div>`;
+  }
+}
+
+async function loadEntity360() {
+  const val = document.getElementById("e360-input").value.trim();
+  const container = document.getElementById("cy-container");
+  if (!val || !container) return;
+  container.className = "min-h-[360px] bg-[#070b14] border border-slate-800 rounded-xl p-4 overflow-x-auto";
+  container.innerHTML = `<div class="text-xs font-mono text-slate-400 p-4">Mapping entity relations...</div>`;
+  try {
+    const d = await safeJsonFetch(`/api/entities/360?value=${encodeURIComponent(val)}`);
+    const rawNodes = d.nodes || [];
+    if (!rawNodes.length) {
+      container.innerHTML = `<div class="text-xs font-mono text-slate-500 p-4">No related incidents or sandbox hits found for "${escapeHtml(val)}".</div>`;
+      return;
+    }
+
+    const mappedNodes = [];
+    rawNodes.forEach(n => {
+      if (n.type === "Incident") {
+        mappedNodes.push({ id: n.id, col: 0, type: "Start", title: n.label, body: "Correlated Sentinel Incident", badge: "Incident" });
+      } else if (n.type === "Sandbox") {
+        const isMal = String(n.label).toLowerCase().includes("malicious");
+        mappedNodes.push({ id: n.id, col: 2, type: isMal ? "Vulnerability" : "Fact", title: "Sandbox Detonation", body: n.label, badge: isMal ? "Malicious" : "Scanned" });
+      } else {
+        mappedNodes.push({ id: n.id, col: 1, type: "Intent", title: n.type || "Entity", body: n.label, badge: "Pivot" });
+      }
+    });
+    mappedNodes.push({
+      id: `digest:${val}`,
+      col: 3,
+      type: "Digest",
+      title: "Entity 360 Summary",
+      body: `${d.matches || 0} incident match(es) for ${val}`,
+      badge: "360",
+    });
+
+    renderRelationGraph("cy-container", { nodes: mappedNodes, edges: d.edges || [] });
+  } catch (e) {
+    container.innerHTML = `<div class="text-xs font-mono text-rose-400 p-4">${escapeHtml(e.message)}</div>`;
   }
 }
 

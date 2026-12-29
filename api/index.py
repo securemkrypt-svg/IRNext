@@ -2708,6 +2708,127 @@ async def get_incident_report_data(incident_id: str):
         "evidence_timeline": ev_rows,
     }
 
+@app.get("/api/incidents/{incident_id}/relation-graph")
+async def get_incident_relation_graph(incident_id: str):
+    await ensure_db()
+    ir_rows, ent_rows, ev_rows, sb_rows, note_rows = await turso_batch([
+        (
+            "SELECT incident_id, ticket_number, title, severity, ai_verdict, human_verdict, last_justification FROM ir_lifecycle WHERE incident_id = ? LIMIT 1",
+            [incident_id],
+        ),
+        (
+            "SELECT kind, value FROM incident_entities WHERE incident_id = ?",
+            [incident_id],
+        ),
+        (
+            "SELECT id, pattern_label, severity, explanation FROM evidence_timeline WHERE incident_id = ? ORDER BY event_time_utc ASC LIMIT 12",
+            [incident_id],
+        ),
+        (
+            "SELECT id, artifact_value, verdict, threat_score FROM sandbox_jobs WHERE incident_id = ? ORDER BY updated_at DESC LIMIT 6",
+            [incident_id],
+        ),
+        (
+            "SELECT id, author, note FROM work_notes WHERE incident_id = ? AND note LIKE '%[HITL%' ORDER BY created_at DESC LIMIT 6",
+            [incident_id],
+        ),
+    ])
+    if not ir_rows:
+        raise HTTPException(status_code=404, detail="Incident not found")
+
+    ir = ir_rows[0]
+    tkt = ir.get("ticket_number") or incident_id[:8]
+    nodes, edges = [], []
+
+    # Col 0: Start (Alert Trigger)
+    start_id = f"start:{incident_id}"
+    nodes.append({
+        "id": start_id,
+        "col": 0,
+        "type": "Start",
+        "title": f"{tkt} · {ir.get('severity') or 'Medium'}",
+        "body": ir.get("title") or "Security Incident",
+        "badge": "Trigger",
+    })
+
+    # Col 1: Intent (Extracted Entities & Pivots)
+    for e in ent_rows:
+        if not e.get("value"):
+            continue
+        nid = f"ent:{e['kind']}:{e['value']}"
+        nodes.append({
+            "id": nid,
+            "col": 1,
+            "type": "Intent",
+            "title": e["kind"],
+            "body": str(e["value"]),
+            "badge": "Pivot",
+        })
+        edges.append({"source": start_id, "target": nid, "label": "spawns", "color": "#10b981"})
+
+    # Col 2: Fact / Vulnerability (Evidence Timeline)
+    for ev in ev_rows:
+        nid = f"ev:{ev['id']}"
+        is_high = (ev.get("severity") or "").lower() == "high"
+        nodes.append({
+            "id": nid,
+            "col": 2,
+            "type": "Vulnerability" if is_high else "Fact",
+            "title": ev.get("pattern_label") or "SUSP",
+            "body": ev.get("explanation") or "Flagged row",
+            "badge": "High" if is_high else "Fact",
+        })
+        edges.append({"source": start_id, "target": nid, "label": "yields", "color": "#f59e0b"})
+
+    # Col 2: Fact / Vulnerability (Sandbox Hits)
+    for sb in sb_rows:
+        nid = f"sb:{sb['id']}"
+        is_mal = (sb.get("verdict") or "").lower() == "malicious"
+        nodes.append({
+            "id": nid,
+            "col": 2,
+            "type": "Vulnerability" if is_mal else "Fact",
+            "title": f"Sandbox · {sb.get('verdict') or 'pending'}",
+            "body": f"{sb.get('artifact_value')} (Score: {sb.get('threat_score') if sb.get('threat_score') is not None else '-'})",
+            "badge": "Malicious" if is_mal else "Scanned",
+        })
+        edges.append({"source": start_id, "target": nid, "label": "yields", "color": "#f59e0b"})
+
+    # Col 2: Hint (HITL Analyst Input)
+    for n in note_rows:
+        nid = f"hitl:{n['id']}"
+        nodes.append({
+            "id": nid,
+            "col": 2,
+            "type": "Hint",
+            "title": f"HITL · {n.get('author') or 'Analyst'}",
+            "body": (n.get("note") or "")[:140],
+            "badge": "Human Input",
+        })
+        edges.append({"source": start_id, "target": nid, "label": "proves", "color": "#a855f7"})
+
+    # Col 3: Digest (Final Verdict)
+    verdict = ir.get("human_verdict") or ir.get("ai_verdict") or "Pending"
+    digest_id = f"digest:{incident_id}"
+    nodes.append({
+        "id": digest_id,
+        "col": 3,
+        "type": "Digest",
+        "title": "Verdict",
+        "body": verdict + (f" — {(ir.get('last_justification') or '')[:90]}" if ir.get("last_justification") else ""),
+        "badge": "Human" if ir.get("human_verdict") else "AI",
+    })
+
+    col2_nodes = [x for x in nodes if x["col"] == 2]
+    if col2_nodes:
+        for n in col2_nodes:
+            edges.append({"source": n["id"], "target": digest_id, "label": "proves", "color": "#ef4444"})
+    else:
+        edges.append({"source": start_id, "target": digest_id, "label": "intent chain", "color": "#38bdf8"})
+
+    return {"nodes": nodes, "edges": edges}
+
+
 from itertools import combinations
 
 async def query_turso_combo(
