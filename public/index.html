@@ -1581,7 +1581,7 @@ function selectIncident(incId) {
   const isClosed = (inc.ir_stage === "Resolution" || inc.sentinel_status === "Closed");  const curIdx = stages.indexOf(inc.ir_stage || "Assignment");
   const nextStage = stages[Math.min(curIdx + 1, stages.length - 1)];
 
-const notesHtml = (inc.work_notes || []).map(n => `
+ const notesHtml = (inc.work_notes || []).map(n => `
   <div class="p-2.5 rounded-lg bg-[#070b14] border border-slate-800 text-xs space-y-2">
     <div class="flex items-start justify-between gap-2">
       <div><span class="font-bold text-cyan-300">${escapeHtml(n.author)}</span>: <span class="text-slate-200">${escapeHtml(n.note)}</span></div>
@@ -1599,9 +1599,9 @@ const notesHtml = (inc.work_notes || []).map(n => `
           ${severityPill(inc.severity)}
           <span class="px-2 py-0.5 rounded bg-slate-800/80 border border-slate-700 text-slate-300">Sentinel: ${escapeHtml(inc.sentinel_status || "New")}</span>
           ${formatSlaBadge(inc)}
-          <a href="${escapeHtml(inc.incident_url || "https://portal.azure.com")}" target="_blank" class="px-2 py-0.5 rounded bg-cyan-950/60 border border-cyan-500/40 text-cyan-300 hover:underline">Sentinel ↗</a>
-          <a href="https://security.microsoft.com" target="_blank" class="px-2 py-0.5 rounded bg-indigo-950/60 border border-indigo-500/40 text-indigo-300 hover:underline">Defender ↗</a>
-        </div>
+            <button type="button" onclick="openAccessGate('sentinel', '${escapeHtml(inc.incident_url || "https://portal.azure.com")}')" class="px-2 py-0.5 rounded bg-cyan-950/60 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-900/60">Sentinel ↗</button>
+            <button type="button" onclick="openAccessGate('defender', 'https://security.microsoft.com')" class="px-2 py-0.5 rounded bg-indigo-950/60 border border-indigo-500/40 text-indigo-300 hover:bg-indigo-900/60">Defender ↗</button>
+          </div>
         <h2 class="text-lg font-bold text-white">${escapeHtml(inc.title)}</h2>
         <p class="text-[11px] font-mono text-slate-400">${escapeHtml(inc.description || "")} • Created: ${escapeHtml(createdStr)}</p>
       </div>
@@ -3609,6 +3609,78 @@ async function recheckTiIp(ip) {
   }
 }
 
+
+let pendingPortal = "sentinel";
+let pendingPortalUrl = "";
+
+function openAccessGate(portal, targetUrl) {
+  pendingPortal = portal;
+  pendingPortalUrl = targetUrl || "";
+  document.getElementById("ag-title").textContent = `Verify ${portal.toUpperCase()} Access`;
+  document.getElementById("ag-step-1").classList.remove("hidden");
+  document.getElementById("ag-step-2").classList.add("hidden");
+  document.getElementById("ag-step-3").classList.add("hidden");
+  document.getElementById("ag-not-registered").classList.add("hidden");
+  document.getElementById("ag-code").value = "";
+  document.getElementById("access-gate-modal").classList.remove("hidden");
+}
+
+function closeAccessGate() {
+  document.getElementById("access-gate-modal").classList.add("hidden");
+}
+
+async function sendAccessOtp() {
+  const email = document.getElementById("ag-email").value.trim();
+  if (!email) return showToast("Enter your analyst email.", true);
+  const btn = document.getElementById("ag-send-btn");
+  btn.disabled = true; btn.textContent = "Checking & Sending...";
+  try {
+    await safeJsonFetch("/api/access/request-code", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, portal: pendingPortal }),
+    });
+    document.getElementById("ag-not-registered").classList.add("hidden");
+    document.getElementById("ag-sent-email").textContent = email;
+    document.getElementById("ag-step-1").classList.add("hidden");
+    document.getElementById("ag-step-2").classList.remove("hidden");
+    showToast("Confirmation code sent to your email.");
+  } catch (e) {
+    if (String(e.message).includes("NOT_REGISTERED")) {
+      document.getElementById("ag-not-registered").classList.remove("hidden");
+    } else {
+      showToast(e.message, true);
+    }
+  } finally {
+    btn.disabled = false; btn.textContent = "Send Confirmation Code";
+  }
+}
+
+async function verifyAccessOtp() {
+  const email = document.getElementById("ag-email").value.trim();
+  const code = document.getElementById("ag-code").value.trim();
+  if (code.length !== 6) return showToast("Enter the 6-digit code.", true);
+  const btn = document.getElementById("ag-verify-btn");
+  btn.disabled = true; btn.textContent = "Verifying...";
+  try {
+    const res = await safeJsonFetch("/api/access/verify-code", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, portal: pendingPortal, code }),
+    });
+    document.getElementById("ag-cred-user").textContent = res.username || "Not configured";
+    document.getElementById("ag-cred-pass").textContent = res.password || "Not configured";
+    document.getElementById("ag-portal-link").href = pendingPortalUrl || res.portal_url;
+    document.getElementById("ag-step-2").classList.add("hidden");
+    document.getElementById("ag-step-3").classList.remove("hidden");
+    showToast("Verified! Credentials unlocked.");
+  } catch (e) {
+    showToast(e.message, true);
+  } finally {
+    btn.disabled = false; btn.textContent = "Verify & Reveal Credentials";
+  }
+}
+
   </script>
 <!-- FEEDBACK FLOATING BUTTON & OVERLAY (BOTTOM RIGHT) -->
 <div id="feedback-widget" class="fixed bottom-5 right-5 z-40 flex flex-col items-end gap-2.5">
@@ -3823,6 +3895,63 @@ async function recheckTiIp(ip) {
   Manage Analysts
 </button>
 
+<!-- ANALYST ACCESS VERIFICATION MODAL (SENTINEL / DEFENDER) -->
+<div id="access-gate-modal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+  <div class="w-full max-w-md bg-[#0b1221] border border-cyan-500/50 rounded-2xl shadow-2xl overflow-hidden text-xs">
+    <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+      <div>
+        <div id="ag-title" class="font-bold text-white uppercase tracking-wider">Verify Analyst Access</div>
+        <div class="text-[10px] font-mono text-cyan-400">Registered Analyst + Email OTP Required</div>
+      </div>
+      <button type="button" onclick="closeAccessGate()" class="text-slate-400 hover:text-white text-sm">✕</button>
+    </div>
+
+    <div class="p-5 space-y-4">
+      <!-- Step 1: Email check -->
+      <div id="ag-step-1" class="space-y-3">
+        <label class="block text-[10px] font-mono uppercase text-slate-400">Registered Analyst Email</label>
+        <input id="ag-email" type="email" placeholder="analyst@mkrypt.local"
+          class="w-full bg-[#070b14] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-cyan-500" />
+        <div id="ag-not-registered" class="hidden p-2.5 rounded-lg bg-amber-950/40 border border-amber-500/50 text-amber-200 space-y-2">
+          <div>This email is not registered as an analyst.</div>
+          <button type="button" onclick="closeAccessGate(); openAnalystDrawer();"
+            class="px-3 py-1 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 font-semibold">
+            + Register as Analyst
+          </button>
+        </div>
+        <button type="button" id="ag-send-btn" onclick="sendAccessOtp()"
+          class="w-full py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-semibold">
+          Send Confirmation Code
+        </button>
+      </div>
+
+      <!-- Step 2: OTP entry -->
+      <div id="ag-step-2" class="hidden space-y-3">
+        <div class="text-slate-300">Enter the 6-digit code sent to <span id="ag-sent-email" class="text-cyan-300 font-mono"></span>:</div>
+        <input id="ag-code" type="text" maxlength="6" placeholder="123456"
+          onkeydown="if(event.key==='Enter') verifyAccessOtp()"
+          class="w-full bg-[#070b14] border border-slate-700 rounded-lg px-3 py-2 text-center text-base font-mono tracking-widest text-emerald-300 outline-none focus:border-emerald-500" />
+        <button type="button" id="ag-verify-btn" onclick="verifyAccessOtp()"
+          class="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">
+          Verify &amp; Reveal Credentials
+        </button>
+      </div>
+
+      <!-- Step 3: Credentials revealed ONLY after successful verification -->
+      <div id="ag-step-3" class="hidden space-y-3 p-3.5 rounded-xl bg-emerald-950/30 border border-emerald-500/40">
+        <div class="text-emerald-300 font-bold">✓ Identity Verified</div>
+        <div class="space-y-1.5 font-mono text-[11px]">
+          <div>Username: <span id="ag-cred-user" class="text-white select-all"></span></div>
+          <div>Password: <span id="ag-cred-pass" class="text-white select-all"></span></div>
+        </div>
+        <a id="ag-portal-link" href="#" target="_blank" rel="noopener noreferrer"
+          class="block text-center py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-semibold">
+          Open Portal ↗
+        </a>
+      </div>
+    </div>
+  </div>
+</div>
 
 </body>
 </html>

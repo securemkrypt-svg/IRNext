@@ -11,6 +11,9 @@ import re
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Literal
+import smtplib
+import secrets
+from email.message import EmailMessage
 
 import httpx
 from fastapi import FastAPI, HTTPException, Header, File, Form, UploadFile, BackgroundTasks
@@ -227,6 +230,7 @@ async def ensure_db():
         ("INSERT OR IGNORE INTO analysts (id, name, role, email) VALUES (?, ?, ?, ?)", ["analyst1", "Tier-1 SOC Analyst", "Incident Responder", "t1-soc@mkrypt.local"]),
         ("CREATE TABLE IF NOT EXISTS evidence_timeline (id TEXT PRIMARY KEY, incident_id TEXT NOT NULL, event_time_utc TEXT, kql_query TEXT, pattern_label TEXT, severity TEXT, explanation TEXT, row_snapshot_json TEXT, ai_summary TEXT, created_by TEXT DEFAULT 'Mohan Krishna', created_at TEXT NOT NULL)", None),
         ("CREATE TABLE IF NOT EXISTS ir_reports (incident_id TEXT PRIMARY KEY, ticket_number TEXT, title TEXT, human_verdict TEXT, conclusion_comment TEXT, metrics_json TEXT, report_html_json TEXT, generated_at_utc TEXT NOT NULL)", None),
+        ("CREATE TABLE IF NOT EXISTS access_otps (id TEXT PRIMARY KEY, email TEXT NOT NULL, portal TEXT NOT NULL, code_hash TEXT NOT NULL, expires_at TEXT NOT NULL, used INTEGER DEFAULT 0, created_at TEXT NOT NULL)", None),
         ("CREATE TABLE IF NOT EXISTS ip_reputation_cache (ip TEXT PRIMARY KEY, is_private INTEGER DEFAULT 0, country TEXT, city TEXT, isp TEXT, as_info TEXT, is_vpn_proxy INTEGER DEFAULT 0, is_hosting INTEGER DEFAULT 0, abuse_score INTEGER, risk TEXT, updated_at TEXT NOT NULL)", None),
     ])
     for alter_sql in (
@@ -248,6 +252,107 @@ async def ensure_db():
         except Exception:
             pass
     _db_initialized = True
+
+
+
+class AccessOtpRequest(BaseModel):
+    email: str
+    portal: Literal["sentinel", "defender"]
+
+class AccessOtpVerify(BaseModel):
+    email: str
+    portal: Literal["sentinel", "defender"]
+    code: str
+
+def _send_otp_email(to_email: str, code: str, portal: str):
+    host = os.getenv("SMTP_HOST", "").strip()
+    port = int(os.getenv("SMTP_PORT", "587"))
+    user = os.getenv("SMTP_USER", "").strip()
+    pwd = os.getenv("SMTP_PASS", "").strip()
+    sender = os.getenv("SMTP_FROM", user).strip()
+    if not (host and user and pwd):
+        raise RuntimeError("SMTP credentials missing in environment variables.")
+
+    msg = EmailMessage()
+    msg["Subject"] = f"[MKRYPT IRNext] Verification Code for {portal.upper()} Access"
+    msg["From"] = sender
+    msg["To"] = to_email
+    msg.set_content(
+        f"Your 6-digit verification code to access {portal.upper()} credentials is:\n\n"
+        f"    {code}\n\n"
+        f"This code expires in 5 minutes. If you did not request this, ignore this email."
+    )
+    with smtplib.SMTP(host, port, timeout=15) as server:
+        server.starttls()
+        server.login(user, pwd)
+        server.send_message(msg)
+
+@app.post("/api/access/request-code")
+async def request_access_code(body: AccessOtpRequest):
+    await ensure_db()
+    email = body.email.strip().lower()
+    rows = await turso_exec("SELECT id, name, email FROM analysts WHERE lower(email) = ?", [email])
+    if not rows:
+        raise HTTPException(status_code=404, detail="NOT_REGISTERED")
+
+    code = f"{secrets.randbelow(1000000):06d}"
+    code_hash = hashlib.sha256(code.encode("utf-8")).hexdigest()
+    now_dt = datetime.now(timezone.utc)
+    expires_iso = (now_dt + timedelta(minutes=5)).isoformat()
+    otp_id = f"otp-{str(uuid.uuid4())[:8]}"
+
+    await turso_exec(
+        "INSERT INTO access_otps (id, email, portal, code_hash, expires_at, used, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
+        [otp_id, email, body.portal, code_hash, expires_iso, now_dt.isoformat()],
+    )
+    try:
+        await asyncio.to_thread(_send_otp_email, email, code, body.portal)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to send verification email: {exc}")
+
+    return {"status": "sent", "email": email, "analyst_name": rows[0]["name"], "expires_in_seconds": 300}
+
+@app.post("/api/access/verify-code")
+async def verify_access_code(body: AccessOtpVerify):
+    await ensure_db()
+    email = body.email.strip().lower()
+    code_hash = hashlib.sha256(body.code.strip().encode("utf-8")).hexdigest()
+
+    rows = await turso_exec(
+        """SELECT id, code_hash, expires_at, used FROM access_otps
+           WHERE lower(email) = ? AND portal = ? AND used = 0
+           ORDER BY created_at DESC LIMIT 1""",
+        [email, body.portal],
+    )
+    if not rows:
+        raise HTTPException(status_code=400, detail="No active verification code found. Request a new code.")
+
+    otp = rows[0]
+    exp_dt = datetime.fromisoformat(otp["expires_at"].replace("Z", "+00:00"))
+    if datetime.now(timezone.utc) > exp_dt:
+        raise HTTPException(status_code=400, detail="Verification code expired. Request a new code.")
+    if otp["code_hash"] != code_hash:
+        raise HTTPException(status_code=400, detail="Invalid verification code.")
+
+    await turso_exec("UPDATE access_otps SET used = 1 WHERE id = ?", [otp["id"]])
+
+    if body.portal == "sentinel":
+        portal_url = f"https://portal.azure.com"
+        creds_email = os.getenv("SENTINEL_PORTAL_EMAIL", "").strip()
+        creds_pass = os.getenv("SENTINEL_PORTAL_PASSWORD", "").strip()
+    else:
+        portal_url = f"https://security.microsoft.com/incidents?tid={TENANT_ID}" if TENANT_ID else "https://security.microsoft.com"
+        creds_email = os.getenv("DEFENDER_PORTAL_EMAIL", "").strip()
+        creds_pass = os.getenv("DEFENDER_PORTAL_PASSWORD", "").strip()
+
+    return {
+        "verified": True,
+        "portal": body.portal,
+        "portal_url": portal_url,
+        "username": creds_email,
+        "password": creds_pass,
+    }
+
 
 # --- 3. Azure OAuth2 & Fast KQL Runner ---
 _token_cache = {}
