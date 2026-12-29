@@ -3673,6 +3673,7 @@ async function verifyAccessOtp() {
     document.getElementById("ag-portal-link").href = pendingPortalUrl || res.portal_url;
     document.getElementById("ag-step-2").classList.add("hidden");
     document.getElementById("ag-step-3").classList.remove("hidden");
+    if (window.lucide) lucide.createIcons();
     showToast("Verified! Credentials unlocked.");
   } catch (e) {
     showToast(e.message, true);
@@ -3681,6 +3682,21 @@ async function verifyAccessOtp() {
   }
 }
 
+async function copyAccessCred(elementId, btn) {
+  const val = document.getElementById(elementId)?.textContent?.trim() || "";
+  if (!val || val === "Not configured") return;
+  try {
+    await navigator.clipboard.writeText(val);
+    btn.innerHTML = `<i data-lucide="check" class="w-3.5 h-3.5 text-emerald-400"></i>`;
+    if (window.lucide) lucide.createIcons();
+    setTimeout(() => {
+      btn.innerHTML = `<i data-lucide="copy" class="w-3.5 h-3.5"></i>`;
+      if (window.lucide) lucide.createIcons();
+    }, 1500);
+  } catch {
+    showToast("Failed to copy. Select and copy manually.", true);
+  }
+}
   </script>
 <!-- FEEDBACK FLOATING BUTTON & OVERLAY (BOTTOM RIGHT) -->
 <div id="feedback-widget" class="fixed bottom-5 right-5 z-40 flex flex-col items-end gap-2.5">
@@ -3938,17 +3954,45 @@ async function verifyAccessOtp() {
       </div>
 
       <!-- Step 3: Credentials revealed ONLY after successful verification -->
-      <div id="ag-step-3" class="hidden space-y-3 p-3.5 rounded-xl bg-emerald-950/30 border border-emerald-500/40">
-        <div class="text-emerald-300 font-bold">✓ Identity Verified</div>
-        <div class="space-y-1.5 font-mono text-[11px]">
-          <div>Username: <span id="ag-cred-user" class="text-white select-all"></span></div>
-          <div>Password: <span id="ag-cred-pass" class="text-white select-all"></span></div>
-        </div>
-        <a id="ag-portal-link" href="#" target="_blank" rel="noopener noreferrer"
-          class="block text-center py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-semibold">
-          Open Portal ↗
-        </a>
+      <!-- Step 3: Credentials revealed ONLY after successful verification -->
+<div id="ag-step-3" class="hidden space-y-3 p-3.5 rounded-xl bg-emerald-950/30 border border-emerald-500/40">
+  <div class="flex items-center gap-1.5 text-emerald-300 font-bold text-xs">
+    <i data-lucide="check" class="w-3.5 h-3.5"></i>
+    <span>Identity Verified</span>
+  </div>
+
+  <div class="space-y-2 font-mono text-[11px]">
+    <!-- Username Row -->
+    <div class="flex items-center justify-between gap-2 bg-[#070b14] border border-slate-800 rounded-lg px-2.5 py-1.5">
+      <div class="min-w-0 truncate">
+        <span class="text-slate-400">Username: </span>
+        <span id="ag-cred-user" class="text-white select-all"></span>
       </div>
+      <button type="button" onclick="copyAccessCred('ag-cred-user', this)" title="Copy username"
+        class="shrink-0 p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-cyan-300 transition">
+        <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+      </button>
+    </div>
+
+    <!-- Password Row -->
+    <div class="flex items-center justify-between gap-2 bg-[#070b14] border border-slate-800 rounded-lg px-2.5 py-1.5">
+      <div class="min-w-0 truncate">
+        <span class="text-slate-400">Password: </span>
+        <span id="ag-cred-pass" class="text-white select-all"></span>
+      </div>
+      <button type="button" onclick="copyAccessCred('ag-cred-pass', this)" title="Copy password"
+        class="shrink-0 p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-cyan-300 transition">
+        <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+      </button>
+    </div>
+  </div>
+
+  <a id="ag-portal-link" href="#" target="_blank" rel="noopener noreferrer"
+    class="flex items-center justify-center gap-1.5 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-semibold text-xs transition">
+    <span>Open Portal</span>
+    <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
+  </a>
+</div>
     </div>
   </div>
 </div>
