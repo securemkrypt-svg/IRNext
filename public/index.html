@@ -3581,32 +3581,65 @@ async function downloadIncidentPdfReport(incId) {
     };
     const rgColTitles = ["Start · Trigger", "Intent · Entities", "Fact / Finding / HITL", "Digest · Verdict"];
 
-    const relationGraphHtml = (relGraph.nodes || []).length ? `
-      <div style="margin-bottom:6px; font-size:10px; color:#475569;">
-        <strong>*</strong> Entity directly related to the tagged case (${escapeHtml(inc.ticket_number || incId)}).
-      </div>
-      <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; page-break-inside:avoid;">
-        ${rgCols.map((colNodes, ci) => `
-          <div style="border:1px solid #e2e8f0; border-radius:6px; padding:6px; background:#f8fafc;">
-            <div style="font-size:9px; font-weight:700; text-transform:uppercase; color:#64748b; margin-bottom:6px;">
-              ${rgColTitles[ci]}
-            </div>
-            ${colNodes.map(n => {
-              const isTagged = n.type === "Intent" && taggedEntitySet.has(String(n.body || "").trim().toLowerCase());
-              const star = isTagged ? `<span style="color:#0284c7; font-weight:900; margin-left:2px;">*</span>` : "";
-              const accent = rgTypeColor[n.type] || "#475569";
-              return `
-                <div style="border:1px solid #cbd5e1; border-left:3px solid ${accent}; border-radius:4px; padding:5px 6px; margin-bottom:5px; background:#ffffff;">
-                  <div style="display:flex; justify-content:space-between; font-size:8px; font-weight:700; color:${accent}; text-transform:uppercase;">
-                    <span>${escapeHtml(n.type)}</span>
-                    <span>${escapeHtml(n.badge || "")}</span>
-                  </div>
-                  <div style="font-size:10px; font-weight:700; color:#0f172a; margin-top:2px;">${escapeHtml(n.title)}${star}</div>
-                  <div style="font-size:9px; color:#334155; word-break:break-word; margin-top:1px;">${escapeHtml(n.body)}${star}</div>
-                </div>`;
-            }).join("") || `<div style="font-size:9px; color:#94a3b8;">—</div>`}
-          </div>`).join("")}
-      </div>` : `<div style="color:#64748b; font-size:11px;">No relation graph nodes recorded for this incident.</div>`;
+    const testingIps = relGraph.testing_ips || {};
+const relationGraphHtml = (relGraph.nodes || []).length ? `
+  <div style="margin-bottom:6px; font-size:10px; color:#475569;">
+    <strong>*</strong> Entity directly related to tagged case (${escapeHtml(inc.ticket_number || incId)}). &nbsp;•&nbsp;
+    <span style="background:#fef3c7; color:#92400e; padding:1px 5px; border-radius:3px; font-weight:700;">Likely Testing</span> confirmed from prior work notes / closures.
+  </div>
+  <div id="pdf-rg-wrap" style="position:relative; page-break-inside:avoid;">
+    <svg id="pdf-rg-svg" style="position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:0;"></svg>
+    <div style="position:relative; z-index:1; display:grid; grid-template-columns:repeat(4, 1fr); gap:18px; align-items:start;">
+      ${rgCols.map((colNodes, ci) => `
+        <div>
+          <div style="font-size:9px; font-weight:700; text-transform:uppercase; color:#64748b; margin-bottom:6px;">
+            ${rgColTitles[ci]}
+          </div>
+          ${colNodes.map(n => {
+            const isTagged = n.type === "Intent" && taggedEntitySet.has(String(n.body || "").trim().toLowerCase());
+            const isTest = Boolean(n.likely_testing || (n.type === "Intent" && testingIps[String(n.body || "").trim()]));
+            const star = isTagged ? `<span style="color:#0284c7; font-weight:900; margin-left:2px;">*</span>` : "";
+            const testPill = isTest
+              ? `<span style="background:#fef3c7; color:#92400e; border:1px solid #f59e0b; border-radius:3px; padding:0 4px; font-size:7px; font-weight:700;">Likely Testing</span>`
+              : `<span>${escapeHtml(n.badge || "")}</span>`;
+            const accent = rgTypeColor[n.type] || "#475569";
+            return `
+              <div data-pdf-node="${escapeHtml(n.id)}"
+                style="border:1px solid #cbd5e1; border-left:3px solid ${accent}; border-radius:5px; padding:5px 6px; margin-bottom:8px; background:#ffffff;">
+                <div style="display:flex; justify-content:space-between; align-items:center; font-size:8px; font-weight:700; color:${accent}; text-transform:uppercase;">
+                  <span>${escapeHtml(n.type)}</span>
+                  ${testPill}
+                </div>
+                <div style="font-size:10px; font-weight:700; color:#0f172a; margin-top:2px;">${escapeHtml(n.title)}${star}</div>
+                <div style="font-size:9px; color:#334155; word-break:break-word; margin-top:1px;">${escapeHtml(n.body)}${star}</div>
+              </div>`;
+          }).join("") || `<div style="font-size:9px; color:#94a3b8;">—</div>`}
+        </div>`).join("")}
+    </div>
+  </div>
+  <script>
+    (function(){
+      const wrap = document.getElementById("pdf-rg-wrap");
+      const svg = document.getElementById("pdf-rg-svg");
+      const edges = ${JSON.stringify(relGraph.edges || [])};
+      if (!wrap || !svg) return;
+      const c = wrap.getBoundingClientRect();
+      svg.setAttribute("viewBox", "0 0 " + c.width + " " + c.height);
+      const out = [];
+      edges.forEach(e => {
+        const sEl = wrap.querySelector('[data-pdf-node="' + CSS.escape(e.source) + '"]');
+        const dEl = wrap.querySelector('[data-pdf-node="' + CSS.escape(e.target) + '"]');
+        if (!sEl || !dEl) return;
+        const s = sEl.getBoundingClientRect(), d = dEl.getBoundingClientRect();
+        const x1 = s.right - c.left, y1 = s.top + s.height / 2 - c.top;
+        const x2 = d.left - c.left, y2 = d.top + d.height / 2 - c.top;
+        const dx = Math.max(16, (x2 - x1) * 0.5);
+        const col = e.color || "#64748b";
+        out.push('<path d="M ' + x1 + ' ' + y1 + ' C ' + (x1 + dx) + ' ' + y1 + ', ' + (x2 - dx) + ' ' + y2 + ', ' + x2 + ' ' + y2 + '" fill="none" stroke="' + col + '" stroke-width="1.3" stroke-opacity="0.75" />');
+      });
+      svg.innerHTML = out.join("");
+    })();
+  <\/script>` : `<div style="color:#64748b; font-size:11px;">No relation graph nodes recorded for this incident.</div>`;
 
     const fmtMin = v => (v === null || v === undefined ? "--" : `${v} min`);
 
@@ -3979,10 +4012,48 @@ async function verifyCostOtp() {
   }
 }
 
+function drawCurvedSvgEdges(container, edges) {
+  const svg = container.querySelector("svg.rg-svg-overlay");
+  if (!svg || !edges || !edges.length) return;
+  const cRect = container.getBoundingClientRect();
+  svg.setAttribute("width", container.scrollWidth);
+  svg.setAttribute("height", container.scrollHeight);
+
+  const paths = [];
+  edges.forEach(e => {
+    const srcEl = container.querySelector(`[data-node-id="${CSS.escape(e.source)}"]`);
+    const dstEl = container.querySelector(`[data-node-id="${CSS.escape(e.target)}"]`);
+    if (!srcEl || !dstEl) return;
+
+    const s = srcEl.getBoundingClientRect();
+    const d = dstEl.getBoundingClientRect();
+    const x1 = s.right - cRect.left;
+    const y1 = s.top + s.height / 2 - cRect.top;
+    const x2 = d.left - cRect.left;
+    const y2 = d.top + d.height / 2 - cRect.top;
+    const dx = Math.max(40, (x2 - x1) * 0.5);
+    const color = e.color || "#38bdf8";
+
+    paths.push(
+      `<path d="M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}"
+        fill="none" stroke="${color}" stroke-width="1.6" stroke-opacity="0.72" />`
+    );
+    const mx = (x1 + x2) / 2;
+    const my = (y1 + y2) / 2 - 4;
+    if (e.label) {
+      paths.push(
+        `<text x="${mx}" y="${my}" fill="${color}" font-size="9" font-family="monospace" text-anchor="middle">${escapeHtml(e.label)}</text>`
+      );
+    }
+  });
+  svg.innerHTML = paths.join("");
+}
+
 function renderRelationGraph(containerId, graphData) {
   const el = document.getElementById(containerId);
   if (!el) return;
   const nodes = graphData.nodes || [];
+  const edges = graphData.edges || [];
   if (!nodes.length) {
     el.innerHTML = `<div class="text-xs font-mono text-slate-500 p-4">No relation graph data found.</div>`;
     return;
@@ -4000,22 +4071,32 @@ function renderRelationGraph(containerId, graphData) {
   const cols = [0, 1, 2, 3].map(c => nodes.filter(n => n.col === c));
 
   el.innerHTML = `
-    <div class="grid grid-cols-4 gap-4 min-w-[780px] items-start">
-      ${cols.map((colNodes, ci) => `
-        <div class="space-y-2.5">
-          <div class="text-[9px] font-mono uppercase tracking-wider text-slate-500 px-1">${colTitles[ci]}</div>
-          ${colNodes.map(n => `
-            <div data-node-id="${escapeHtml(n.id)}"
-              class="rounded-xl border p-3 shadow-lg ${typeStyles[n.type] || typeStyles.Start} space-y-1.5">
-              <div class="flex items-center justify-between gap-2 text-[10px] font-mono">
-                <span class="font-bold uppercase tracking-wider">${escapeHtml(n.type)}</span>
-                <span class="px-1.5 py-0.5 rounded bg-black/40 border border-white/10 text-[9px]">${escapeHtml(n.badge || "")}</span>
-              </div>
-              <div class="text-xs font-semibold text-white break-words">${escapeHtml(n.title)}</div>
-              <div class="text-[10px] font-mono opacity-85 leading-snug break-words">${escapeHtml(n.body)}</div>
-            </div>`).join("") || `<div class="text-[10px] font-mono text-slate-600 px-1">—</div>`}
-        </div>`).join("")}
+    <div class="relative min-w-[820px]">
+      <svg class="rg-svg-overlay pointer-events-none absolute inset-0 z-0"></svg>
+      <div class="relative z-10 grid grid-cols-4 gap-8 items-start">
+        ${cols.map((colNodes, ci) => `
+          <div class="space-y-3">
+            <div class="text-[9px] font-mono uppercase tracking-wider text-slate-500 px-1">${colTitles[ci]}</div>
+            ${colNodes.map(n => {
+              const testBadge = n.likely_testing
+                ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/60 text-amber-300 text-[9px] font-bold">Likely Testing</span>`
+                : `<span class="px-1.5 py-0.5 rounded bg-black/40 border border-white/10 text-[9px]">${escapeHtml(n.badge || "")}</span>`;
+              return `
+                <div data-node-id="${escapeHtml(n.id)}"
+                  class="rounded-xl border p-3 shadow-lg ${typeStyles[n.type] || typeStyles.Start} space-y-1.5">
+                  <div class="flex items-center justify-between gap-2 text-[10px] font-mono">
+                    <span class="font-bold uppercase tracking-wider">${escapeHtml(n.type)}</span>
+                    ${testBadge}
+                  </div>
+                  <div class="text-xs font-semibold text-white break-words">${escapeHtml(n.title)}</div>
+                  <div class="text-[10px] font-mono opacity-85 leading-snug break-words">${escapeHtml(n.body)}</div>
+                </div>`;
+            }).join("") || `<div class="text-[10px] font-mono text-slate-600 px-1">—</div>`}
+          </div>`).join("")}
+      </div>
     </div>`;
+
+  requestAnimationFrame(() => drawCurvedSvgEdges(el.firstElementChild, edges));
 }
 
 async function loadIncidentRelationGraph(incId) {

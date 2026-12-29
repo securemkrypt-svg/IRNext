@@ -1290,29 +1290,71 @@ async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
     return {"incident_id": incident_id, "ai_analysis": analysis_text, "structured_triage": structured_obj.model_dump()}
 
 # --- 9. Phase 2: Hunt & Investigate (Ask RAG, Saved Hunts, KQL Gen, Query Builder) ---
+
 @app.post("/api/hunt/ask")
 async def ask_ai_rag(body: AskRagRequest):
     await ensure_db()
     if not gemini_client:
         raise HTTPException(status_code=500, detail="GEMINI_API_KEY missing")
+
+    q = body.question.strip()
+    mentioned_ips = re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", q)
+
     total_rows, sev_rows, sample_rows = await turso_batch([
         ("SELECT COUNT(*) AS cnt FROM ir_lifecycle", None),
         ("SELECT severity, COUNT(*) AS cnt FROM ir_lifecycle GROUP BY severity", None),
-        ("SELECT ticket_number, title, severity, current_stage, ai_verdict FROM ir_lifecycle ORDER BY created_utc DESC LIMIT 25", None),
+        (
+            """SELECT ticket_number, title, severity, current_stage, ai_verdict, human_verdict, last_justification
+               FROM ir_lifecycle ORDER BY created_utc DESC LIMIT 25""",
+            None,
+        ),
     ])
     total = total_rows[0]["cnt"] if total_rows else 0
+
+    entity_notes_ctx = []
+    testing_flags = {}
+    if mentioned_ips:
+        testing_flags = await _get_testing_ips(mentioned_ips)
+        placeholders = ",".join("?" for _ in mentioned_ips)
+        matched_rows = await turso_exec(
+            f"""
+            SELECT DISTINCT ir.ticket_number, ir.title, ir.severity, ir.current_stage,
+                            ir.ai_verdict, ir.human_verdict, ir.last_justification,
+                            wn.note, wn.author, wn.created_at
+            FROM incident_entities ie
+            JOIN ir_lifecycle ir ON ie.incident_id = ir.incident_id
+            LEFT JOIN work_notes wn ON ie.incident_id = wn.incident_id
+            WHERE ie.value IN ({placeholders})
+               OR ir.title LIKE ?
+            ORDER BY wn.created_at DESC
+            LIMIT 40
+            """,
+            mentioned_ips + [f"%{mentioned_ips[0]}%"],
+        )
+        entity_notes_ctx = matched_rows
+
     prompt = (
-        f"You are an IRNext SOC Analyst Assistant. Answer using ONLY these verified Turso counts & alerts:\n"
-        f"Total Tracked Incidents: {total}\nCounts by Severity: {sev_rows}\nRecent Incidents: {sample_rows}\n\n"
-        f"User Question: {body.question}"
+        f"You are an IRNext SOC Analyst Assistant. Answer using ONLY these verified Turso DB records.\n"
+        f"If an IP has a 'Likely Testing' tag or a work note/justification mentioning testing, highlight that FIRST and clearly.\n\n"
+        f"Total Tracked Incidents: {total}\n"
+        f"Counts by Severity: {sev_rows}\n"
+        f"Testing Flags (Confirmed from past work notes/closures): {testing_flags or 'None'}\n"
+        f"Matched Entity Incidents & Work Notes: {entity_notes_ctx[:25] or 'None'}\n"
+        f"Recent Incidents (with Human Verdict & Justification): {sample_rows}\n\n"
+        f"User Question: {q}"
     )
     resp = await asyncio.to_thread(
         gemini_client.models.generate_content,
         model="gemini-3.5-flash-lite",
         contents=prompt,
-        config=types.GenerateContentConfig(temperature=0.1, max_output_tokens=600),
+        config=types.GenerateContentConfig(temperature=0.1, max_output_tokens=750),
     )
-    return {"answer": resp.text or "No response generated.", "total_tracked": total, "by_severity": sev_rows}
+    return {
+        "answer": resp.text or "No response generated.",
+        "total_tracked": total,
+        "by_severity": sev_rows,
+        "testing_flags": testing_flags,
+    }
 
 @app.get("/api/hunts")
 async def list_saved_hunts():
@@ -2708,6 +2750,43 @@ async def get_incident_report_data(incident_id: str):
         "evidence_timeline": ev_rows,
     }
 
+_TEST_KEYWORDS = ("testing", "test alert", "part of test", "authorized test", "lab test", "pentest", "red team", "simulation")
+
+async def _get_testing_ips(ip_list: Optional[list[str]] = None) -> dict[str, dict]:
+    """Returns {ip: {'reason': ..., 'ticket': ...}} for IPs confirmed as testing in work_notes or closure verdicts."""
+    await ensure_db()
+    rows = await turso_exec(
+        """
+        SELECT ie.value AS ip, ir.ticket_number, ir.human_verdict, ir.last_justification, wn.note
+        FROM incident_entities ie
+        JOIN ir_lifecycle ir ON ie.incident_id = ir.incident_id
+        LEFT JOIN work_notes wn ON ie.incident_id = wn.incident_id
+        WHERE ie.kind = 'Ip'
+          AND (
+            lower(COALESCE(ir.last_justification, '')) LIKE '%test%'
+            OR lower(COALESCE(wn.note, '')) LIKE '%test%'
+            OR lower(COALESCE(ir.human_verdict, '')) = 'benign positive'
+          )
+        ORDER BY ir.created_utc DESC
+        LIMIT 200
+        """
+    )
+    testing_map: dict[str, dict] = {}
+    filter_set = {ip.strip() for ip in ip_list} if ip_list else None
+    for r in rows:
+        ip = str(r.get("ip") or "").strip()
+        if not ip or (filter_set is not None and ip not in filter_set):
+            continue
+        blob = f"{r.get('last_justification') or ''} {r.get('note') or ''}".lower()
+        if any(kw in blob for kw in _TEST_KEYWORDS):
+            if ip not in testing_map:
+                testing_map[ip] = {
+                    "label": "Likely Testing",
+                    "ticket": r.get("ticket_number") or "N/A",
+                    "reason": (r.get("last_justification") or r.get("note") or "Marked as testing")[:120],
+                }
+    return testing_map
+
 @app.get("/api/incidents/{incident_id}/relation-graph")
 async def get_incident_relation_graph(incident_id: str):
     await ensure_db()
@@ -2716,28 +2795,19 @@ async def get_incident_relation_graph(incident_id: str):
             "SELECT incident_id, ticket_number, title, severity, ai_verdict, human_verdict, last_justification FROM ir_lifecycle WHERE incident_id = ? LIMIT 1",
             [incident_id],
         ),
-        (
-            "SELECT kind, value FROM incident_entities WHERE incident_id = ?",
-            [incident_id],
-        ),
-        (
-            "SELECT id, pattern_label, severity, explanation FROM evidence_timeline WHERE incident_id = ? ORDER BY event_time_utc ASC LIMIT 12",
-            [incident_id],
-        ),
-        (
-            "SELECT id, artifact_value, verdict, threat_score FROM sandbox_jobs WHERE incident_id = ? ORDER BY updated_at DESC LIMIT 6",
-            [incident_id],
-        ),
-        (
-            "SELECT id, author, note FROM work_notes WHERE incident_id = ? AND note LIKE '%[HITL%' ORDER BY created_at DESC LIMIT 6",
-            [incident_id],
-        ),
+        ("SELECT kind, value FROM incident_entities WHERE incident_id = ?", [incident_id]),
+        ("SELECT id, pattern_label, severity, explanation FROM evidence_timeline WHERE incident_id = ? ORDER BY event_time_utc ASC LIMIT 30", [incident_id]),
+        ("SELECT id, artifact_value, verdict, threat_score FROM sandbox_jobs WHERE incident_id = ? ORDER BY updated_at DESC LIMIT 6", [incident_id]),
+        ("SELECT id, author, note FROM work_notes WHERE incident_id = ? ORDER BY created_at DESC LIMIT 12", [incident_id]),
     ])
     if not ir_rows:
         raise HTTPException(status_code=404, detail="Incident not found")
 
     ir = ir_rows[0]
     tkt = ir.get("ticket_number") or incident_id[:8]
+    ip_vals = [str(e["value"]) for e in ent_rows if e.get("kind") == "Ip" and e.get("value")]
+    testing_map = await _get_testing_ips(ip_vals) if ip_vals else {}
+
     nodes, edges = [], []
 
     # Col 0: Start (Alert Trigger)
@@ -2749,38 +2819,51 @@ async def get_incident_relation_graph(incident_id: str):
         "title": f"{tkt} · {ir.get('severity') or 'Medium'}",
         "body": ir.get("title") or "Security Incident",
         "badge": "Trigger",
+        "likely_testing": False,
     })
 
-    # Col 1: Intent (Extracted Entities & Pivots)
+    # Col 1: Intent (Entities & Pivots, with Likely Testing tag)
     for e in ent_rows:
-        if not e.get("value"):
+        val = str(e.get("value") or "").strip()
+        if not val:
             continue
-        nid = f"ent:{e['kind']}:{e['value']}"
+        is_test = e.get("kind") == "Ip" and val in testing_map
+        nid = f"ent:{e['kind']}:{val}"
         nodes.append({
             "id": nid,
             "col": 1,
             "type": "Intent",
             "title": e["kind"],
-            "body": str(e["value"]),
-            "badge": "Pivot",
+            "body": val,
+            "badge": "Likely Testing" if is_test else "Pivot",
+            "likely_testing": is_test,
         })
         edges.append({"source": start_id, "target": nid, "label": "spawns", "color": "#10b981"})
 
-    # Col 2: Fact / Vulnerability (Evidence Timeline)
+    # Col 2: Deduplicated Evidence Timeline (SUSP)
+    ev_grouped: dict[tuple, dict] = {}
     for ev in ev_rows:
-        nid = f"ev:{ev['id']}"
-        is_high = (ev.get("severity") or "").lower() == "high"
+        key = (ev.get("pattern_label") or "SUSP", (ev.get("severity") or "medium").lower(), (ev.get("explanation") or "").strip())
+        if key not in ev_grouped:
+            ev_grouped[key] = {"id": ev["id"], "count": 0, "key": key}
+        ev_grouped[key]["count"] += 1
+
+    for g in ev_grouped.values():
+        label, sev, expl = g["key"]
+        is_high = sev == "high"
+        nid = f"ev:{g['id']}"
         nodes.append({
             "id": nid,
             "col": 2,
             "type": "Vulnerability" if is_high else "Fact",
-            "title": ev.get("pattern_label") or "SUSP",
-            "body": ev.get("explanation") or "Flagged row",
-            "badge": "High" if is_high else "Fact",
+            "title": f"{label} ({g['count']}x)" if g["count"] > 1 else label,
+            "body": expl or "Flagged KQL pattern",
+            "badge": f"High · {g['count']}x" if (is_high and g["count"] > 1) else ("High" if is_high else "Fact"),
+            "likely_testing": False,
         })
         edges.append({"source": start_id, "target": nid, "label": "yields", "color": "#f59e0b"})
 
-    # Col 2: Fact / Vulnerability (Sandbox Hits)
+    # Col 2: Sandbox Hits
     for sb in sb_rows:
         nid = f"sb:{sb['id']}"
         is_mal = (sb.get("verdict") or "").lower() == "malicious"
@@ -2791,21 +2874,29 @@ async def get_incident_relation_graph(incident_id: str):
             "title": f"Sandbox · {sb.get('verdict') or 'pending'}",
             "body": f"{sb.get('artifact_value')} (Score: {sb.get('threat_score') if sb.get('threat_score') is not None else '-'})",
             "badge": "Malicious" if is_mal else "Scanned",
+            "likely_testing": False,
         })
         edges.append({"source": start_id, "target": nid, "label": "yields", "color": "#f59e0b"})
 
-    # Col 2: Hint (HITL Analyst Input)
+    # Col 2: HITL / Testing Work Notes (deduplicated)
+    seen_notes = set()
     for n in note_rows:
-        nid = f"hitl:{n['id']}"
-        nodes.append({
-            "id": nid,
-            "col": 2,
-            "type": "Hint",
-            "title": f"HITL · {n.get('author') or 'Analyst'}",
-            "body": (n.get("note") or "")[:140],
-            "badge": "Human Input",
-        })
-        edges.append({"source": start_id, "target": nid, "label": "proves", "color": "#a855f7"})
+        txt = (n.get("note") or "").strip()
+        if not txt or txt in seen_notes:
+            continue
+        if "[HITL" in txt or any(kw in txt.lower() for kw in _TEST_KEYWORDS):
+            seen_notes.add(txt)
+            nid = f"hitl:{n['id']}"
+            nodes.append({
+                "id": nid,
+                "col": 2,
+                "type": "Hint",
+                "title": f"HITL / Note · {n.get('author') or 'Analyst'}",
+                "body": txt[:140],
+                "badge": "Testing Note" if any(kw in txt.lower() for kw in _TEST_KEYWORDS) else "Human Input",
+                "likely_testing": any(kw in txt.lower() for kw in _TEST_KEYWORDS),
+            })
+            edges.append({"source": start_id, "target": nid, "label": "proves", "color": "#a855f7"})
 
     # Col 3: Digest (Final Verdict)
     verdict = ir.get("human_verdict") or ir.get("ai_verdict") or "Pending"
@@ -2815,8 +2906,9 @@ async def get_incident_relation_graph(incident_id: str):
         "col": 3,
         "type": "Digest",
         "title": "Verdict",
-        "body": verdict + (f" — {(ir.get('last_justification') or '')[:90]}" if ir.get("last_justification") else ""),
+        "body": verdict + (f" — {(ir.get('last_justification') or '')[:95]}" if ir.get("last_justification") else ""),
         "badge": "Human" if ir.get("human_verdict") else "AI",
+        "likely_testing": False,
     })
 
     col2_nodes = [x for x in nodes if x["col"] == 2]
@@ -2824,10 +2916,9 @@ async def get_incident_relation_graph(incident_id: str):
         for n in col2_nodes:
             edges.append({"source": n["id"], "target": digest_id, "label": "proves", "color": "#ef4444"})
     else:
-        edges.append({"source": start_id, "target": digest_id, "label": "intent chain", "color": "#38bdf8"})
+        edges.append({"source": start_id, "target": digest_id, "label": "resolves", "color": "#38bdf8"})
 
-    return {"nodes": nodes, "edges": edges}
-
+    return {"nodes": nodes, "edges": edges, "testing_ips": testing_map}
 
 from itertools import combinations
 
