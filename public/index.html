@@ -510,7 +510,7 @@
   </div>
 
   <!-- Right: Incident Detail Panel -->
-  <div id="incident-detail" class="flex-1 bg-[#0b1221] border border-slate-800/80 rounded-2xl overflow-y-auto p-5 pr-12 space-y-4">
+  <div id="incident-detail" class="flex-1 bg-[#0b1221] border border-slate-800/80 rounded-2xl overflow-y-auto p-5 space-y-4">
     <div class="text-sm text-slate-500 py-12 text-center">Select an incident from the queue to investigate.</div>
   </div>
 </main>
@@ -861,20 +861,6 @@
     let selectedIncId = null;
     let charts = {};
     let cyInstance = null;
-
-    window.copyAllIncidentIps = async function () {
-  const ips = (window.currentIncidentEntities || [])
-    .filter(e => e.kind === "Ip" && e.value)
-    .map(e => e.value);
-  const uniqueIps = [...new Set(ips)];
-  if (!uniqueIps.length) return showToast("No IP entities to copy.", true);
-  try {
-    await navigator.clipboard.writeText(uniqueIps.join("\n"));
-    showToast(`Copied ${uniqueIps.length} IP${uniqueIps.length === 1 ? "" : "s"} to clipboard.`);
-  } catch {
-    showToast("Failed to copy IPs.", true);
-  }
-};
 
     const CMD_VIEWS = [
   { id: "overview", label: "01 · SOC Dashboard" },
@@ -1423,7 +1409,7 @@ async function pickUpIncident(incId) {
         sync_error: null,
       });
     }
-    selectIncident(incId, { reloadContext: false });
+    selectIncident(incId);
     showToast(`Assigned to ${assignee} (syncing to Sentinel...)`);
     setTimeout(loadIncidents, 3500);
   } catch (e) {
@@ -1449,7 +1435,7 @@ async function submitWorkNote(incId) {
       inc.work_notes = inc.work_notes || [];
       inc.work_notes.unshift(saved);
     }
-    selectIncident(incId, { reloadContext: false });
+    selectIncident(incId);
     showToast("Note posted (syncing to Sentinel...)");
     setTimeout(loadIncidents, 3500);
   } catch (e) {
@@ -1584,81 +1570,7 @@ function attachAllProofsToEvidence(proofs = []) {
   });
 }
 
-window.incidentContextCache = {};
-
-function ensureRagOnExpand(incId) {
-  const body = document.getElementById("rag-history-body");
-  if (!body) return;
-  const isHidden = body.classList.toggle("hidden");
-  document.getElementById("rag-chevron").textContent = isHidden ? "▸" : "▾";
-  document.getElementById("rag-toggle-label").textContent = isHidden ? "Expand ▾" : "Collapse ▴";
-  if (!isHidden && !window.incidentContextCache[incId]?.ragLoaded) {
-    loadPrevOccurrences(incId);
-  }
-}
-
-function ensureTrendOnExpand(incId) {
-  const body = document.getElementById("trend-combo-body");
-  if (!body) return;
-  const isHidden = body.classList.toggle("hidden");
-  document.getElementById("trend-chevron").textContent = isHidden ? "▸" : "▾";
-  document.getElementById("trend-toggle-label").textContent = isHidden ? "Expand ▾" : "Collapse ▴";
-  if (!isHidden && !window.incidentContextCache[incId]?.trendLoaded) {
-    loadTrendCombinations(incId, window.currentIncidentEntities || []);
-  }
-}
-
-function renderActionsNeeded(incId, structuredTriage) {
-  const body = document.getElementById("actions-needed-body");
-  const countEl = document.getElementById("actions-needed-count");
-  if (!body) return;
-
-  const gaps = structuredTriage?.unchecked_mitre_gaps || [];
-  if (countEl) countEl.textContent = `${gaps.length} item${gaps.length === 1 ? "" : "s"}`;
-
-  if (!gaps.length) {
-    body.innerHTML = structuredTriage
-      ? `<div class="text-emerald-300 text-xs">No open uncertainties flagged. Ready for final analyst verdict.</div>`
-      : `Run <strong>AI Triage</strong> to detect unchecked MITRE gaps and uncertainties preventing closure.`;
-    return;
-  }
-
-  body.innerHTML = gaps.map((gap, i) => `
-    <div class="p-2.5 rounded-lg bg-[#070b14] border border-amber-500/30 space-y-1.5">
-      <div class="text-amber-200 font-medium">${escapeHtml(gap)}</div>
-      <div class="flex gap-2">
-        <input id="action-ans-${i}" type="text" placeholder="Enter finding / evidence to resolve & teach AI..."
-          class="flex-1 bg-[#0b1221] border border-slate-700 rounded px-2.5 py-1 text-[11px] text-white outline-none focus:border-amber-400" />
-        <button type="button" onclick="submitActionEvidence('${incId}', ${i}, '${escapeHtml(gap).replace(/'/g, "\\'")}')"
-          class="px-2.5 py-1 rounded bg-emerald-600/25 hover:bg-emerald-600/45 border border-emerald-500/40 text-emerald-200 text-[11px] font-semibold">
-          Save &amp; Learn
-        </button>
-      </div>
-    </div>`).join("");
-}
-
-async function submitActionEvidence(incId, idx, question) {
-  const input = document.getElementById(`action-ans-${idx}`);
-  const answer = input ? input.value.trim() : "";
-  if (answer.length < 3) return showToast("Enter your finding (min 3 chars).", true);
-  try {
-    await safeJsonFetch(`/api/incidents/${incId}/actions-evidence`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question, answer, author: "Mohan Krishna" }),
-    });
-    input.value = "";
-    showToast("Saved to Evidence & queued for AI learning!");
-    if (window.incidentContextCache[incId]) {
-      window.incidentContextCache[incId].ragLoaded = false;
-    }
-  } catch (e) {
-    showToast(e.message, true);
-  }
-}
-
-function selectIncident(incId, opts = {}) {
-  const switching = selectedIncId !== incId; // <-- Check BEFORE overwriting!
+function selectIncident(incId) {
   selectedIncId = incId;
   renderIncidentQueue();
   const inc = incidentsCache.find(i => i.incident_id === incId);
@@ -1669,7 +1581,7 @@ function selectIncident(incId, opts = {}) {
   const isClosed = (inc.ir_stage === "Resolution" || inc.sentinel_status === "Closed");  const curIdx = stages.indexOf(inc.ir_stage || "Assignment");
   const nextStage = stages[Math.min(curIdx + 1, stages.length - 1)];
 
- const notesHtml = (inc.work_notes || []).map(n => `
+const notesHtml = (inc.work_notes || []).map(n => `
   <div class="p-2.5 rounded-lg bg-[#070b14] border border-slate-800 text-xs space-y-2">
     <div class="flex items-start justify-between gap-2">
       <div><span class="font-bold text-cyan-300">${escapeHtml(n.author)}</span>: <span class="text-slate-200">${escapeHtml(n.note)}</span></div>
@@ -1718,8 +1630,8 @@ function selectIncident(incId, opts = {}) {
     </div>
 
     <!-- Previous Occurrences & RAG History (Collapsible by default) -->
- <div class="rounded-xl bg-[#070b14] border border-amber-500/30 overflow-hidden">
-  <button type="button" onclick="ensureRagOnExpand('${inc.incident_id}')"
+<div class="rounded-xl bg-[#070b14] border border-amber-500/30 overflow-hidden">
+  <button type="button" onclick="toggleRagHistoryPanel()"
     class="w-full px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-slate-900/50 transition">
     <div class="flex flex-wrap items-center gap-2 text-[11px] font-mono">
       <span id="rag-chevron" class="text-amber-300">▸</span>
@@ -1731,31 +1643,22 @@ function selectIncident(incId, opts = {}) {
   <div id="rag-history-body" class="hidden px-4 pb-4 pt-2 border-t border-slate-800/70 text-xs text-slate-400">
     Scanning prior incidents and semantic matches...
   </div>
- </div>
+</div>
 
     <!-- Incident Response AI Report -->
     <div class="p-4 rounded-xl bg-[#0e1528] border border-indigo-500/30 space-y-3">
       <div class="flex items-center justify-between">
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="text-[11px] font-mono font-bold uppercase tracking-wider text-indigo-300">✦ Incident Response AI Report</span>
-          <span id="ai-rca-stats" class="hidden px-2 py-0.5 rounded bg-indigo-950/70 border border-indigo-500/30 text-[10px] font-mono text-indigo-200"></span>
-        </div>
+        <div class="text-[11px] font-mono font-bold uppercase tracking-wider text-indigo-300">✦ Incident Response AI Report</div>
         <button type="button" onclick="document.getElementById('ai-report-body').classList.toggle('hidden')" class="text-[11px] font-mono text-slate-400 hover:text-white">▲ Hide / Show</button>
       </div>
       <div id="ai-report-body">${renderAiCard(inc.ai_analysis)}</div>
     </div>
 
-   <!-- Extracted Entities & Raw Telemetry (with Entity & Subnet Patterns nested inside) -->
-    <div class="p-4 rounded-xl bg-[#070b14] border border-slate-800/80 space-y-3">
+    <!-- Extracted Entities & Raw Telemetry -->
+    <div class="p-4 rounded-xl bg-[#070b14] border border-slate-800/80 space-y-2.5">
       <div class="flex flex-wrap items-center justify-between gap-2 pr-10">
-        <div class="text-[11px] font-mono font-bold uppercase tracking-wider text-cyan-400">
-          Extracted Entities &amp; Raw Telemetry
-        </div>
+        <div class="text-[11px] font-mono font-bold uppercase tracking-wider text-cyan-400">Extracted Entities &amp; Raw Telemetry</div>
         <div class="flex items-center gap-1.5">
-          <button type="button" onclick="copyAllIncidentIps()"
-            class="px-2.5 py-1 rounded text-[11px] font-mono bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200">
-            Copy All IPs
-          </button>
           <select id="hunt-pivot-select"
             class="bg-[#0b1221] border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-cyan-200 outline-none focus:border-cyan-500">
             <option value="auth">Pivot: Auth (4624/4625)</option>
@@ -1768,53 +1671,31 @@ function selectIncident(incId, opts = {}) {
           </button>
         </div>
       </div>
-
       <div id="entities-body" class="flex flex-wrap gap-2 text-xs font-mono text-slate-400">Loading entities...</div>
-
-      <!-- Nested: Entity & Subnet Patterns (Lazy-loaded on Expand) -->
-      <div class="rounded-lg border border-slate-700/80 bg-[#050d15] overflow-hidden mt-2">
-        <button type="button" onclick="ensureTrendOnExpand('${inc.incident_id}')"
-          class="w-full px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-slate-800/30 transition cursor-pointer">
-          <div class="flex flex-wrap items-center gap-2">
-            <span id="trend-chevron" class="text-amber-300">▸</span>
-            <span class="text-[11px] font-semibold tracking-wider text-amber-300 uppercase">
-              Entity &amp; Subnet Patterns (Turso Rules · 14d)
-            </span>
-            <span id="trend-badge" class="px-2 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300 border border-slate-700">
-              Click to analyze
-            </span>
-          </div>
-          <span id="trend-toggle-label" class="text-[10px] text-slate-400">Expand ▾</span>
-        </button>
-
-        <div id="trend-combo-body" class="hidden border-t border-slate-800 p-3.5 space-y-2.5">
-          <div id="trend-combo-list" class="space-y-2 text-xs text-slate-400">Click Expand to run 14d pattern correlation.</div>
-          <button type="button" onclick="attachAllProofsToEvidence(window.currentTrendProofs)"
-            class="mt-1 px-3 py-1.5 rounded text-[11px] font-medium bg-indigo-500/15 text-indigo-300 border border-indigo-500/40 hover:bg-indigo-500/25">
-            + Attach All Related Proofs to Evidence
-          </button>
-        </div>
-      </div>
     </div>
 
-    <!-- Actions Needed Before Closing (Uncertainties & AI Learning Loop) -->
-    <div id="actions-needed-card" class="p-4 rounded-xl bg-[#0e1528] border border-amber-500/35 space-y-2.5">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <span class="text-[11px] font-mono font-bold uppercase tracking-wider text-amber-300">
-            ⚠ Actions Needed (Before Closing)
+    <!-- Trend Analysis & Entity Combinations (Expandable) -->
+    <div class="rounded-xl border border-slate-700/80 bg-[#07111a] overflow-hidden">
+      <button type="button" onclick="toggleTrendSection()"
+        class="w-full px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-slate-800/30 transition cursor-pointer">
+        <div class="flex flex-wrap items-center gap-2">
+          <span id="trend-chevron" class="text-amber-300">▸</span>
+          <span class="text-xs font-semibold tracking-wider text-amber-300 uppercase">
+            Entity &amp; Subnet Patterns Last 14 Days
           </span>
-          <span id="actions-needed-count" class="px-2 py-0.5 rounded text-[10px] font-mono bg-amber-950/70 border border-amber-500/40 text-amber-200">
-            0 items
+          <span id="trend-badge" class="px-2 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300 border border-slate-700">
+            Analyzing...
           </span>
         </div>
-        <button type="button" onclick="runAiTriage('${inc.incident_id}')"
-          class="px-2.5 py-1 rounded text-[10px] font-mono bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/40 text-cyan-300">
-          ↻ Refresh Verdict &amp; RAG
+        <span id="trend-toggle-label" class="text-[11px] text-slate-400">Expand ▾</span>
+      </button>
+
+      <div id="trend-combo-body" class="hidden border-t border-slate-800 p-4 space-y-2.5">
+        <div id="trend-combo-list" class="space-y-2 text-xs text-slate-400">Loading entity combinations...</div>
+        <button type="button" onclick="attachAllProofsToEvidence(window.currentTrendProofs)"
+          class="mt-2 px-3 py-1.5 rounded text-[11px] font-medium bg-indigo-500/15 text-indigo-300 border border-indigo-500/40 hover:bg-indigo-500/25">
+          + Attach All Related Proofs to Evidence
         </button>
-      </div>
-      <div id="actions-needed-body" class="space-y-2 text-xs text-slate-400">
-        Run <strong>AI Triage</strong> to detect unchecked MITRE gaps and uncertainties preventing closure.
       </div>
     </div>
     
@@ -1851,9 +1732,9 @@ function selectIncident(incId, opts = {}) {
     
     
   `;
- const shouldReload = opts.reloadContext !== undefined ? opts.reloadContext : switching;
-  if (shouldReload) {
-    loadIncidentEntities(incId);
+
+  loadPrevOccurrences(inc.incident_id);
+  loadIncidentEntities(inc.incident_id);
 }
 
 async function loadPrevOccurrences(incId) {
@@ -1939,7 +1820,7 @@ async function loadIncidentEntities(incId) {
     if (selectedIncId !== incId) return;
     const list = d.entities || [];
     window.currentIncidentEntities = list;
-    //loadTrendCombinations(incId, list);
+    loadTrendCombinations(incId, list);
 
     if (!list.length) {
       el.innerHTML = `<span class="text-slate-500">No entities extracted.</span>`;
@@ -1967,50 +1848,29 @@ async function loadIncidentEntities(incId) {
 
     el.innerHTML = `<div class="flex flex-wrap gap-2 w-full">${pillsHtml}</div>${rawJsonHtml}`;
 
-    // Single batched IP reputation call (instead of 1 request per IP)
-    const ipList = list.filter(e => e.kind === "Ip" && e.value).map(e => e.value);
-    if (ipList.length) {
+    list.forEach(async (e, idx) => {
+      if (e.kind !== "Ip" || !e.value) return;
+      const badgeEl = document.getElementById(`ip-rep-${idx}`);
+      if (!badgeEl) return;
       try {
-        const batch = await safeJsonFetch("/api/intel/ip-reputation/batch", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ips: ipList, caller: "Human" }),
-        });
+        const rep = await safeJsonFetch(`/api/intel/ip-reputation/${encodeURIComponent(e.value)}`);
         if (selectedIncId !== incId) return;
-
-        list.forEach((e, idx) => {
-          if (e.kind !== "Ip" || !e.value) return;
-          const badgeEl = document.getElementById(`ip-rep-${idx}`);
-          if (!badgeEl) return;
-
-          const rep = batch.results?.[e.value];
-          if (!rep) {
-            badgeEl.textContent = "Rep N/A";
-            return;
-          }
-
-          const risk = rep.risk || "Unknown";
-          const scoreTxt = rep.abuse_score !== null && rep.abuse_score !== undefined ? ` · Score: ${rep.abuse_score}%` : "";
-          const vpnTxt = rep.is_vpn_proxy ? ` · VPN/PROXY` : "";
-          const locTxt = rep.country && rep.country !== "Unknown" ? ` · ${rep.country}` : "";
-          const cls = risk.includes("High") || rep.is_vpn_proxy
-            ? "bg-rose-950/80 border-rose-500/50 text-rose-300"
-            : risk.includes("Medium") || risk.includes("Hosting")
-              ? "bg-amber-950/80 border-amber-500/50 text-amber-300"
-              : "bg-slate-900 border-slate-700 text-emerald-300";
-
-          badgeEl.className = `ml-1.5 px-1.5 py-0.5 rounded border text-[9px] font-mono ${cls}`;
-          badgeEl.title = rep.cached ? `Cached in Turso (${rep.age_hours ?? 0}h ago)` : "Fresh lookup (saved for 24h)";
-          badgeEl.textContent = `${risk}${scoreTxt}${vpnTxt}${locTxt}`;
-        });
+        const risk = rep.risk || "Unknown";
+        const scoreTxt = rep.abuse_score !== null && rep.abuse_score !== undefined ? ` · Score: ${rep.abuse_score}%` : "";
+        const vpnTxt = rep.is_vpn_proxy ? ` · VPN/PROXY` : "";
+        const locTxt = rep.country && rep.country !== "Unknown" ? ` · ${rep.country}` : "";
+        const cls = risk.includes("High") || rep.is_vpn_proxy
+          ? "bg-rose-950/80 border-rose-500/50 text-rose-300"
+          : risk.includes("Medium") || risk.includes("Hosting")
+            ? "bg-amber-950/80 border-amber-500/50 text-amber-300"
+            : "bg-slate-900 border-slate-700 text-emerald-300";
+        badgeEl.className = `ml-1.5 px-1.5 py-0.5 rounded border text-[9px] font-mono ${cls}`;
+        badgeEl.title = rep.cached ? `Cached in Turso (${rep.age_hours ?? 0}h ago)` : "Fresh lookup (saved for 24h)";
+        badgeEl.textContent = `${risk}${scoreTxt}${vpnTxt}${locTxt}`;
       } catch {
-        list.forEach((e, idx) => {
-          if (e.kind !== "Ip" || !e.value) return;
-          const badgeEl = document.getElementById(`ip-rep-${idx}`);
-          if (badgeEl) badgeEl.textContent = "Rep N/A";
-        });
+        badgeEl.textContent = "Rep N/A";
       }
-    }
+    });
   } catch (e) {
     el.innerHTML = `<span class="text-slate-500">Unable to load entities.</span>`;
   }
@@ -2099,14 +1959,7 @@ async function promptStageTransition(incId, targetStage) {
           body: JSON.stringify({ title: inc.title, severity: inc.severity, description: inc.description }),
         });
         inc.ai_analysis = res.ai_analysis;
-        renderActionsNeeded(incId, res.structured_triage);
-        const statsEl = document.getElementById("ai-rca-stats");
-        if (statsEl && res.rca_context_stats) {
-          const s = res.rca_context_stats;
-          statsEl.textContent = `${s.ips_checked} IPs · ${s.related_notes_used} notes · ${s.learned_patterns_used} patterns · ${s.trends_30d_matched} trends`;
-          statsEl.classList.remove("hidden");
-        }
-        selectIncident(incId, { reloadContext: false });
+        selectIncident(incId);
         showToast("AI Triage Complete");
       } catch (e) { showToast(e.message, true); }
     }
@@ -3426,6 +3279,58 @@ async function runSmartModeAiAnalysis() {
   finally { btn.disabled = false; btn.textContent = "🚩 Run AI Red-Mark Analysis"; }
 }
 
+async function submitHumanFeedback(presetReply = "") {
+  const incId = document.getElementById("sm-alert-select")?.value;
+  if (!incId) return showToast("Select an active alert first.", true);
+
+  const inputEl = document.getElementById("sm-human-reply-input");
+  const reply = (presetReply || inputEl?.value || "").trim();
+  if (!reply) return showToast("Enter a response or click Yes / No.", true);
+
+  const question = document.getElementById("sm-human-question-text")?.textContent || "";
+  const btn = document.getElementById("sm-human-submit-btn");
+  if (btn) { btn.disabled = true; btn.textContent = "Re-analyzing..."; }
+
+  try {
+    const d = await safeJsonFetch("/api/hunt/annotate-kql", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        incident_id: incId,
+        query: document.getElementById("kql-editor").value.trim(),
+        rows: (kqlLastResult.rows || []).slice(0, 80),
+        human_question: question,
+        human_reply: reply,
+        author: "Mohan Krishna",
+      }),
+    });
+
+    if (inputEl) inputEl.value = "";
+    kqlFlagsMap = {};
+    (d.flags || []).forEach(f => { kqlFlagsMap[f.row_index] = f; });
+
+    document.getElementById("sm-ai-summary").textContent = `🚩 Highlighted ${(d.flags || []).length} row(s): ${d.summary || ""}`;
+    document.getElementById("sm-ai-verdict").textContent = `Suggested: ${d.recommended_verdict || "Needs Investigation"}`;
+    document.getElementById("sm-ai-banner").classList.remove("hidden");
+
+    const hBox = document.getElementById("sm-human-question-box");
+    const hTxt = document.getElementById("sm-human-question-text");
+    if (d.needs_human_review && d.human_question) {
+      hTxt.textContent = d.human_question;
+      hBox.classList.remove("hidden");
+    } else {
+      hBox.classList.add("hidden");
+    }
+
+    renderSmartModeTable();
+    showToast("Feedback saved to RAG memory & AI verdict updated!");
+  } catch (e) {
+    showToast(e.message, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Submit & Re-Analyze"; }
+  }
+}
+
 async function captureSmartModeEvidence() {
   if (!window.html2canvas) return showToast("html2canvas not loaded.", true);
   try {
@@ -3839,9 +3744,29 @@ async function recheckTiIp(ip) {
     <span id="sm-ai-summary"></span>
     <span id="sm-ai-verdict" class="px-2.5 py-0.5 rounded bg-rose-900 border border-rose-500/60 text-rose-100 text-[10px] font-bold"></span>
   </div>
-  <div id="sm-human-question-box" class="hidden px-4 py-2.5 rounded-xl bg-amber-950/40 border border-amber-500/60 text-xs font-mono text-amber-200 flex items-start gap-2">
-    <span class="font-bold text-amber-300 shrink-0">? Human Input Needed:</span>
-    <span id="sm-human-question-text"></span>
+  <div id="sm-human-question-box" class="hidden px-4 py-3 rounded-xl bg-amber-950/40 border border-amber-500/60 text-xs font-mono text-amber-200 space-y-2.5">
+    <div class="flex items-start gap-2">
+      <span class="font-bold text-amber-300 shrink-0">? Human Input Needed:</span>
+      <span id="sm-human-question-text"></span>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <button type="button" onclick="submitHumanFeedback('Yes, authorized external scanning / known vendor activity (False Positive).')"
+        class="px-2.5 py-1 rounded bg-emerald-950/60 hover:bg-emerald-900/70 border border-emerald-500/40 text-emerald-300 text-[10px] font-semibold">
+        Yes (Authorized / FP)
+      </button>
+      <button type="button" onclick="submitHumanFeedback('No, unauthorized external activity (True Positive).')"
+        class="px-2.5 py-1 rounded bg-rose-950/60 hover:bg-rose-900/70 border border-rose-500/40 text-rose-300 text-[10px] font-semibold">
+        No (Unauthorized / TP)
+      </button>
+      <input id="sm-human-reply-input" type="text"
+        onkeydown="if(event.key==='Enter') submitHumanFeedback()"
+        placeholder="Add context (e.g., ticket #, vendor name, or 'block IP')..."
+        class="flex-1 min-w-[220px] bg-[#070b14] border border-amber-500/40 rounded-lg px-3 py-1.5 text-[11px] text-amber-100 placeholder-amber-200/40 outline-none focus:border-amber-400" />
+      <button type="button" id="sm-human-submit-btn" onclick="submitHumanFeedback()"
+        class="px-3 py-1.5 rounded-lg bg-amber-500/25 hover:bg-amber-500/40 border border-amber-400/50 text-amber-200 text-[11px] font-semibold">
+        Submit &amp; Re-Analyze
+      </button>
+    </div>
   </div>
   <div id="sm-evidence-box" class="hidden bg-[#0b1221] border border-amber-500/40 rounded-xl p-3 flex flex-wrap items-center gap-3">
     <img id="sm-evidence-preview" class="h-16 rounded border border-slate-700 bg-black object-contain" alt="Evidence preview" />

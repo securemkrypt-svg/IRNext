@@ -919,110 +919,12 @@ class PreviousOccurrencesRequest(BaseModel):
 async def get_previous_occurrences(incident_id: str, body: PreviousOccurrencesRequest):
     return await _fetch_previous_occurrences(incident_id, body.title, body.severity, body.description, body.entities)
 
-async def _build_full_rca_context(
-    incident_id: str,
-    title: str,
-    severity: str,
-    description: str,
-    entities: list[str],
-    lookback_days: int = 30,
-) -> dict:
-    """Aggregates ALL intelligence sources for zero-miss Root Cause Analysis."""
-    await ensure_db()
-
-    # 1. Resolve all entity values (never silently drop entities)
-    ent_rows = await turso_exec(
-        "SELECT kind, value FROM incident_entities WHERE incident_id = ?",
-        [incident_id],
-    )
-    ips = list(dict.fromkeys([r["value"] for r in ent_rows if r.get("kind") == "Ip" and r.get("value")]))
-    hosts = list(dict.fromkeys([r["value"] for r in ent_rows if r.get("kind") == "Host" and r.get("value")]))
-    accounts = list(dict.fromkeys([r["value"] for r in ent_rows if r.get("kind") == "Account" and r.get("value")]))
-    if not entities:
-        entities = [f"{r['kind']}: {r['value']}" for r in ent_rows if r.get("value")]
-
-    # 2. Previous Occurrences + Semantic RAG matches
-    prev = await _fetch_previous_occurrences(incident_id, title, severity, description, entities)
-
-    # 3. Current incident Work Notes + Past matched incident Work Notes (human memory)
-    matched_inc_ids = list(dict.fromkeys(
-        [m["incident_id"] for m in (prev.get("exact_entity_matches") or []) if m.get("incident_id")]
-        + [m["incident_id"] for m in (prev.get("rag_similar_cases") or []) if m.get("incident_id")]
-    ))[:8]
-
-    current_notes = await turso_exec(
-        "SELECT author, note, created_at FROM work_notes WHERE incident_id = ? ORDER BY created_at DESC LIMIT 15",
-        [incident_id],
-    )
-    related_notes = []
-    if matched_inc_ids:
-        ph = ",".join("?" for _ in matched_inc_ids)
-        related_notes = await turso_exec(
-            f"""SELECT ir.ticket_number, wn.author, wn.note, ir.human_verdict
-                FROM work_notes wn
-                LEFT JOIN ir_lifecycle ir ON wn.incident_id = ir.incident_id
-                WHERE wn.incident_id IN ({ph})
-                ORDER BY wn.created_at DESC LIMIT 20""",
-            matched_inc_ids,
-        )
-
-    # 4. Learned patterns from Manual KQL & Smart Mode (evidence_timeline)
-    learned_patterns = await turso_exec(
-        """SELECT pattern_label, severity, explanation, kql_query, created_at
-           FROM evidence_timeline
-           ORDER BY created_at DESC LIMIT 25"""
-    )
-
-    # 5. All prior IP Reputation API calls (NO [:5] cap — check up to 15 unique IPs)
-    ti_verdicts = []
-    for ip_val in ips[:15]:
-        try:
-            rep = await get_ip_reputation(ip_val, force=False, caller="Gemini-RCA")
-            ti_verdicts.append({
-                "ip": ip_val,
-                "risk": rep.get("risk"),
-                "abuse_score": rep.get("abuse_score"),
-                "vpn_proxy": rep.get("is_vpn_proxy"),
-                "hosting": rep.get("is_hosting"),
-                "country": rep.get("country"),
-                "isp": rep.get("isp"),
-                "cached": rep.get("cached"),
-            })
-        except Exception:
-            pass
-
-    # 6. Structural Trend Combinations (30-day lookback)
-    subnets = sorted({f"{'.'.join(ip.split('.')[:3])}.0/24" for ip in ips if ip.count(".") == 3})
-    combo_summary = []
-    if hosts and ips:
-        combo_summary.append({
-            "type": "host_ip_cluster",
-            **(await query_turso_combo(hosts=hosts, ips=ips, days=lookback_days)),
-        })
-    for subnet in subnets[:6]:
-        prefix = subnet.replace(".0/24", ".")
-        sub_res = await query_turso_subnet_prefix(prefix=prefix, days=lookback_days)
-        if sub_res["count"] > 0:
-            combo_summary.append({"type": "subnet_rotation", "subnet": subnet, **sub_res})
-
-    return {
-        "entities": {"ips": ips, "hosts": hosts, "accounts": accounts},
-        "previous_occurrences": prev,
-        "current_work_notes": current_notes,
-        "related_case_work_notes": related_notes,
-        "learned_kql_patterns": learned_patterns,
-        "ip_reputation_all": ti_verdicts,
-        "trend_combinations_30d": combo_summary,
-    }
-
 class StructuredTriage(BaseModel):
     verdict: Literal["True Positive", "Benign Positive", "False Positive", "Needs Investigation"]
     confidence: Literal["High", "Medium", "Low"]
-    root_cause_hypothesis: str
     previous_occurrences_trend: str
     summary: str
     mitre_tactics: list[str]
-    unchecked_mitre_gaps: list[str]
     containment_steps: list[str]
     kql_hunt_query: str
 
@@ -1040,41 +942,35 @@ async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
     await ensure_db()
     if not gemini_client:
         raise HTTPException(status_code=500, detail="GEMINI_API_KEY missing")
+    prev = body.previous_occurrences or await _fetch_previous_occurrences(incident_id, body.title, body.severity, body.description, body.entities)
+    ip_ents = []
+    for e in (body.entities or []):
+        if ":" in e and e.split(":", 1)[0].strip().lower() == "ip":
+            ip_ents.append(e.split(":", 1)[1].strip())
+    if not ip_ents:
+        ent_rows = await turso_exec("SELECT value FROM incident_entities WHERE incident_id = ? AND kind = 'Ip'", [incident_id])
+        ip_ents = [r["value"] for r in ent_rows if r.get("value")]
 
-    ctx = await _build_full_rca_context(
-        incident_id,
-        body.title,
-        body.severity,
-        body.description,
-        body.entities,
-        lookback_days=30,
-    )
-    prev = body.previous_occurrences or ctx["previous_occurrences"]
-
+    ti_verdicts = []
+    for ip_val in list(dict.fromkeys(ip_ents))[:5]:
+        try:
+            rep = await get_ip_reputation(ip_val, force=False, caller="Gemini")
+            ti_verdicts.append(
+                f"{ip_val}: risk={rep.get('risk')}, abuse_score={rep.get('abuse_score')}%, "
+                f"vpn_proxy={rep.get('is_vpn_proxy')}, country={rep.get('country')}"
+            )
+        except Exception:
+            pass
+    ti_ctx = "\n".join(f"- {v}" for v in ti_verdicts) or "None"
     prompt = (
-        f"You are a Senior SOC & Malware Engineer performing zero-miss Root Cause Analysis.\n"
-        f"Alert: '{body.title}' (Severity: {body.severity}) | Description: {body.description}\n"
-        f"ALL Extracted Entities: {json.dumps(ctx['entities'])}\n"
-        f"ALL IP Reputation Verdicts (cached/live TI): {json.dumps(ctx['ip_reputation_all'])}\n"
-        f"30d Structural Trends (Host+IP clusters & /24 subnets): {json.dumps(ctx['trend_combinations_30d'])}\n"
-        f"Sandbox Hits: {json.dumps(prev.get('sandbox_detonations') or [])}\n"
-        f"Exact History: {json.dumps(prev.get('exact_entity_matches') or [])}\n"
-        f"RAG Similar Cases: {json.dumps(prev.get('rag_similar_cases') or [])}\n"
-        f"Current Incident Work Notes: {json.dumps(ctx['current_work_notes'])}\n"
-        f"Related Closed Cases Work Notes (human findings): {json.dumps(ctx['related_case_work_notes'])}\n"
-        f"Learned Manual KQL / Smart Mode Patterns: {json.dumps(ctx['learned_kql_patterns'][:15])}\n"
-        f"Attached Logs Sample: {json.dumps(body.entity_logs[:10])}\n\n"
-        f"CHECKLIST — You MUST evaluate across the full MITRE ATT&CK lifecycle:\n"
-        f"1. Initial Access / Recon: first-seen IPs vs 30d repeat offenders, Hosting/DC vs Residential proxy rotation.\n"
-        f"2. Credential Access: 4625->4624 transitions, SubStatus codes, brute force vs password spray.\n"
-        f"3. Execution / Evasion: new/first-seen processes, Temp/AppData/Downloads/ProgramData paths, LOLBins.\n"
-        f"4. Persistence / PrivEsc: new accounts (4720), group changes (4728/4732), tasks/services (4698/7045).\n"
-        f"5. File Drops / C2: new executables/scripts (DeviceFileEvents) and outbound connections (DeviceNetworkEvents).\n\n"
-        f"In `root_cause_hypothesis`, explain the most likely root cause based on all context above.\n"
-        f"In `unchecked_mitre_gaps`, explicitly list anything NOT yet proven by the logs above.\n"
-        f"In `kql_hunt_query`, write ONE targeted Sentinel KQL query to verify the highest-risk unchecked gap."
+        f"You are a Senior SOC Analyst. Triage '{body.title}' (Severity: {body.severity}).\n"
+        f"Entities: {', '.join(body.entities) or 'None'}\n"
+        f"Sandbox Hits: {prev.get('sandbox_detonations') or 'None'}\n"
+        f"Exact History: {prev.get('exact_entity_matches') or 'None'}\n"
+        f"RAG Similar: {prev.get('rag_similar_cases') or 'None'}\n"
+        f"Logs: {body.entity_logs[:8]}"
+        f"IP Reputation & TI Verdicts (use this directly in your verdict):\n{ti_ctx}\n"
     )
-
     structured_obj, err = None, ""
     for model_name in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-helium"):
         try:
@@ -1083,36 +979,26 @@ async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
                     gemini_client.models.generate_content,
                     model=model_name,
                     contents=prompt,
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        response_schema=StructuredTriage,
-                        temperature=0.1,
-                        max_output_tokens=1536,
-                    ),
+                    config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=StructuredTriage, temperature=0.1, max_output_tokens=1024),
                 ),
-                timeout=22.0,
+                timeout=18.0,
             )
             if ai_resp and ai_resp.text:
                 structured_obj = StructuredTriage.model_validate_json(ai_resp.text)
                 break
         except Exception as exc:
             err = str(exc)
-
     if not structured_obj:
         raise HTTPException(status_code=502, detail=f"Gemini triage failed: {err}")
 
-    gaps_md = "\n".join(f"- {g}" for g in structured_obj.unchecked_mitre_gaps) or "- None identified"
     analysis_text = (
         f"**Verdict:** {structured_obj.verdict} ({structured_obj.confidence} Confidence)\n\n"
-        f"**Root Cause Hypothesis:** {structured_obj.root_cause_hypothesis}\n\n"
         f"**Previous Occurrences & Trend:** {structured_obj.previous_occurrences_trend}\n\n"
         f"**Summary:** {structured_obj.summary}\n\n"
         f"**MITRE ATT&CK:** {', '.join(structured_obj.mitre_tactics) or 'N/A'}\n\n"
-        f"**Unchecked MITRE Gaps:**\n{gaps_md}\n\n"
         f"**Containment Steps:**\n" + "\n".join(f"- {s}" for s in structured_obj.containment_steps) +
         f"\n\n**KQL Hunt Query:**\n```kql\n{structured_obj.kql_hunt_query}\n```"
     )
-
     await turso_batch([
         (
             "UPDATE ticket_state SET ai_analysis = ?, updated_at = ? WHERE incident_id = ?",
@@ -1123,48 +1009,7 @@ async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
             [structured_obj.verdict, json.dumps(structured_obj.mitre_tactics), incident_id],
         ),
     ])
-    return {
-        "incident_id": incident_id,
-        "ai_analysis": analysis_text,
-        "structured_triage": structured_obj.model_dump(),
-        "rca_context_stats": {
-            "ips_checked": len(ctx["ip_reputation_all"]),
-            "related_notes_used": len(ctx["related_case_work_notes"]),
-            "learned_patterns_used": len(ctx["learned_kql_patterns"]),
-            "trends_30d_matched": len(ctx["trend_combinations_30d"]),
-        },
-    }
-
-class ActionEvidenceRequest(BaseModel):
-    question: str
-    answer: str
-    author: str = "Mohan Krishna"
-
-@app.post("/api/incidents/{incident_id}/actions-evidence")
-async def save_action_evidence(incident_id: str, body: ActionEvidenceRequest, background_tasks: BackgroundTasks):
-    await ensure_db()
-    if len(body.answer.strip()) < 3:
-        raise HTTPException(status_code=400, detail="Enter an answer/evidence note (min 3 chars).")
-    now_iso = datetime.now(timezone.utc).isoformat()
-    ev_id = f"ev-{str(uuid.uuid4())[:8]}"
-    note_id = str(uuid.uuid4())
-    note_text = f"[Action Resolved · Learning] Q: {body.question.strip()} | A: {body.answer.strip()}"
-
-    await turso_batch([
-        (
-            """INSERT INTO evidence_timeline
-               (id, incident_id, event_time_utc, kql_query, pattern_label, severity, explanation, row_snapshot_json, ai_summary, created_by, created_at)
-               VALUES (?, ?, ?, '', 'ACTION_RESOLVED', 'medium', ?, '{}', ?, ?, ?)""",
-            [ev_id, incident_id, now_iso, body.answer.strip(), body.question.strip(), body.author, now_iso],
-        ),
-        (
-            "INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, sync_error, created_at) VALUES (?, ?, ?, ?, 0, NULL, ?)",
-            [note_id, incident_id, body.author, note_text, now_iso],
-        ),
-    ])
-    background_tasks.add_task(_bg_sync_sentinel_comment, incident_id, note_id, body.author, note_text)
-    background_tasks.add_task(_bg_learn_from_case, incident_id)
-    return {"status": "saved", "evidence_id": ev_id, "note_id": note_id}
+    return {"incident_id": incident_id, "ai_analysis": analysis_text, "structured_triage": structured_obj.model_dump()}
 
 # --- 9. Phase 2: Hunt & Investigate (Ask RAG, Saved Hunts, KQL Gen, Query Builder) ---
 @app.post("/api/hunt/ask")
@@ -1853,20 +1698,6 @@ async def get_ip_reputation(ip: str, force: bool = False, caller: str = "Human")
     )
     return data
 
-class BatchIpRequest(BaseModel):
-    ips: list[str]
-    caller: str = "Human"
-
-@app.post("/api/intel/ip-reputation/batch")
-async def get_ip_reputation_batch(body: BatchIpRequest):
-    unique_ips = list(dict.fromkeys([ip.strip() for ip in body.ips if ip and ip.strip()]))[:20]
-    results = {}
-    for ip_val in unique_ips:
-        try:
-            results[ip_val] = await get_ip_reputation(ip_val, force=False, caller=body.caller)
-        except Exception:
-            results[ip_val] = {"ip": ip_val, "risk": "Unknown", "cached": False}
-    return {"results": results, "count": len(results)}
 
 @app.get("/api/intel/ti-cache")
 async def list_ti_cache():
@@ -2392,6 +2223,9 @@ class AnnotateKqlRequest(BaseModel):
     incident_id: str
     query: str = ""
     rows: list[dict] = []
+    human_question: str = ""
+    human_reply: str = ""
+    author: str = "Mohan Krishna"
 
 class RowAnnotation(BaseModel):
     row_index: int
@@ -2406,12 +2240,30 @@ class AnnotateKqlResponse(BaseModel):
     flags: list[RowAnnotation]
 
 @app.post("/api/hunt/annotate-kql")
-async def annotate_kql_with_ai(body: AnnotateKqlRequest):
+async def annotate_kql_with_ai(body: AnnotateKqlRequest, background_tasks: BackgroundTasks):
     await ensure_db()
     if not gemini_client:
         raise HTTPException(status_code=500, detail="GEMINI_API_KEY missing")
     if not body.rows:
         return {"summary": "No rows to analyze.", "recommended_verdict": "Needs Investigation", "flags": []}
+
+    # If the analyst answered a Human Input Needed question, save it to Turso RAG memory first
+    if body.human_reply.strip():
+        now_iso = datetime.now(timezone.utc).isoformat()
+        comment_id = str(uuid.uuid4())
+        qa_note = f"[HITL Feedback] Q: {body.human_question.strip()} | A: {body.human_reply.strip()}"
+        await turso_batch([
+            (
+                "INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, sync_error, created_at) VALUES (?, ?, ?, ?, 0, NULL, ?)",
+                [comment_id, body.incident_id, body.author, qa_note, now_iso],
+            ),
+            (
+                "UPDATE ir_lifecycle SET last_justification = ? WHERE incident_id = ?",
+                [qa_note, body.incident_id],
+            ),
+        ])
+        background_tasks.add_task(_bg_sync_sentinel_comment, body.incident_id, comment_id, body.author, qa_note)
+        background_tasks.add_task(_bg_learn_from_case, body.incident_id)
 
     ir_rows, ent_rows, prior_susp = await turso_batch([
         ("SELECT ticket_number, title, severity, ai_verdict, last_justification FROM ir_lifecycle WHERE incident_id = ? LIMIT 1", [body.incident_id]),
@@ -2432,16 +2284,27 @@ async def annotate_kql_with_ai(body: AnnotateKqlRequest):
         f"- [{r['pattern_label']}/{r['severity']}] {r['explanation']}" for r in prior_susp
     ) or "None yet."
 
+    hitl_ctx = ""
+    if body.human_reply.strip():
+        hitl_ctx = (
+            f"\nIMPORTANT — Human Analyst Clarification Provided:\n"
+            f"Previous Question: {body.human_question}\n"
+            f"Analyst Answer: {body.human_reply}\n"
+            f"Incorporate this human answer directly into your updated verdict and summary. "
+            f"Set needs_human_review to false unless a new critical ambiguity remains.\n"
+        )
+
     indexed_sample = [{"idx": i, **r} for i, r in enumerate(body.rows[:80])]
     prompt = (
         f"You are a Senior SOC Analyst performing Smart Mode KQL correlation.\n"
         f"Alert & RAG Context: {inc_context}\n"
         f"Previously Learned SUSP Patterns (flag similar rows again):\n{prior_susp_ctx}\n"
+        f"{hitl_ctx}"
         f"KQL: {body.query}\n"
         f"Rows (0-based idx): {json.dumps(indexed_sample)}\n\n"
         f"Identify genuinely suspicious rows (matching incident IP/host, brute-force spikes like high 4625 counts, "
         f"successful 4624 after failures, suspicious EventIDs, or patterns matching Previously Learned SUSP Patterns). "
-        f"Return 0-based `row_index`, `severity` ('high' or 'medium'), a crisp <=8 word `reason`, a short `summary`, and `recommended_verdict`."
+        f"Return 0-based `row_index`, `severity` ('high' or 'medium'), a crisp <=8 word `reason`, a short `summary`, and `recommended_verdict`. "
         f"If anything is unclear or requires human context to reach a conscious verdict (e.g., whether an IP/user is authorized), set `needs_human_review: true` and write a crisp `human_question` asking the analyst directly."
     )
     try:
@@ -2462,7 +2325,6 @@ async def annotate_kql_with_ai(body: AnnotateKqlRequest):
         return json.loads(resp.text)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"AI Smart Mode failed: {exc}")
-
 
 class TimelineEvidenceItem(BaseModel):
     event_time_utc: Optional[str] = None
@@ -2728,6 +2590,48 @@ async def get_trend_combinations(incident_id: str, payload: dict):
         "evidence_proofs": evidence_proofs
     }
 
+@app.get("/api/intel/ip-reputation/{ip}")
+async def get_ip_reputation(ip: str):
+    ip_clean = ip.strip()
+    if not _is_public_ip(ip_clean):
+        return {"ip": ip_clean, "is_private": True, "risk": "Internal", "isp": "Private Network"}
+
+    data = {"ip": ip_clean, "is_private": False, "country": "Unknown", "city": "", "isp": "", "as": "", "abuse_score": None, "risk": "Unknown"}
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        try:
+            r = await client.get(f"http://ip-api.com/json/{ip_clean}?fields=status,country,city,isp,as,hosting,proxy")
+            if r.status_code == 200 and r.json().get("status") == "success":
+                j = r.json()
+                data.update({
+                    "country": j.get("country", ""),
+                    "city": j.get("city", ""),
+                    "isp": j.get("isp", ""),
+                    "as": j.get("as", ""),
+                    "is_proxy": bool(j.get("proxy")),
+                    "is_hosting": bool(j.get("hosting")),
+                })
+                if j.get("proxy") or j.get("hosting"):
+                    data["risk"] = "Suspicious (Proxy/Hosting)"
+                else:
+                    data["risk"] = "Low / Residential"
+        except Exception:
+            pass
+
+        abuse_key = os.getenv("ABUSEIPDB_API_KEY", "").strip()
+        if abuse_key:
+            try:
+                ar = await client.get(
+                    "https://api.abuseipdb.com/api/v2/check",
+                    headers={"Key": abuse_key, "Accept": "application/json"},
+                    params={"ipAddress": ip_clean, "maxAgeInDays": 90},
+                )
+                if ar.status_code == 200:
+                    score = ar.json().get("data", {}).get("abuseConfidenceScore", 0)
+                    data["abuse_score"] = score
+                    data["risk"] = "High Risk" if score >= 50 else ("Medium Risk" if score >= 15 else "Low Risk")
+            except Exception:
+                pass
+    return data
 
 # --- Localhost Frontend Serving ---
 @app.get("/", include_in_schema=False)
