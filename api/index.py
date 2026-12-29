@@ -264,36 +264,33 @@ class AccessOtpVerify(BaseModel):
     portal: Literal["sentinel", "defender"]
     code: str
 
-def _send_otp_email(to_email: str, code: str, portal: str):
-    host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
-    port = int(os.getenv("SMTP_PORT", "465"))
-    user = os.getenv("SMTP_USER", "").strip()
-    pwd = os.getenv("SMTP_PASS", "").strip()
-    sender = os.getenv("SMTP_FROM", user).strip()
-    if not (host and user and pwd):
-        raise RuntimeError("SMTP credentials missing in environment variables.")
+async def _send_otp_email(to_email: str, code: str, portal: str):
+    resend_key = os.getenv("RESEND_API_KEY", "").strip()
+    sender = os.getenv("RESEND_FROM", "MKRYPT IRNext <onboarding@resend.dev>").strip()
+    if not resend_key:
+        raise RuntimeError("RESEND_API_KEY missing in environment variables.")
 
-    msg = EmailMessage()
-    msg["Subject"] = f"[MKRYPT IRNext] Verification Code for {portal.upper()} Access"
-    msg["From"] = sender
-    msg["To"] = to_email
-    msg.set_content(
-        f"Your 6-digit verification code to access {portal.upper()} credentials is:\n\n"
-        f"    {code}\n\n"
-        f"This code expires in 5 minutes. If you did not request this, ignore this email."
-    )
-
-    if port == 465:
-        with smtplib.SMTP_SSL(host, port, timeout=15) as server:
-            server.login(user, pwd)
-            server.send_message(msg)
-    else:
-        with smtplib.SMTP(host, port, timeout=15) as server:
-            server.ehlo()
-            server.starttls()
-            server.ehlo()
-            server.login(user, pwd)
-            server.send_message(msg)
+    payload = {
+        "from": sender,
+        "to": [to_email],
+        "subject": f"[MKRYPT IRNext] Verification Code for {portal.upper()} Access",
+        "text": (
+            f"Your 6-digit verification code to access {portal.upper()} credentials is:\n\n"
+            f"    {code}\n\n"
+            f"This code expires in 5 minutes. If you did not request this, ignore this email."
+        ),
+    }
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            "https://api.resend.com/emails",
+            headers={
+                "Authorization": f"Bearer {resend_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+        )
+        if resp.status_code not in (200, 201):
+            raise RuntimeError(f"Resend HTTP {resp.status_code}: {resp.text[:250]}")
 
 @app.post("/api/access/request-code")
 async def request_access_code(body: AccessOtpRequest):
@@ -314,7 +311,7 @@ async def request_access_code(body: AccessOtpRequest):
         [otp_id, email, body.portal, code_hash, expires_iso, now_dt.isoformat()],
     )
     try:
-        await asyncio.to_thread(_send_otp_email, email, code, body.portal)
+        await _send_otp_email(email, code, body.portal)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Failed to send verification email: {exc}")
 
