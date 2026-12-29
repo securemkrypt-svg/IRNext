@@ -265,8 +265,8 @@ class AccessOtpVerify(BaseModel):
     code: str
 
 def _send_otp_email(to_email: str, code: str, portal: str):
-    host = os.getenv("SMTP_HOST", "").strip()
-    port = int(os.getenv("SMTP_PORT", "587"))
+    host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
+    port = int(os.getenv("SMTP_PORT", "465"))
     user = os.getenv("SMTP_USER", "").strip()
     pwd = os.getenv("SMTP_PASS", "").strip()
     sender = os.getenv("SMTP_FROM", user).strip()
@@ -282,10 +282,18 @@ def _send_otp_email(to_email: str, code: str, portal: str):
         f"    {code}\n\n"
         f"This code expires in 5 minutes. If you did not request this, ignore this email."
     )
-    with smtplib.SMTP(host, port, timeout=15) as server:
-        server.starttls()
-        server.login(user, pwd)
-        server.send_message(msg)
+
+    if port == 465:
+        with smtplib.SMTP_SSL(host, port, timeout=15) as server:
+            server.login(user, pwd)
+            server.send_message(msg)
+    else:
+        with smtplib.SMTP(host, port, timeout=15) as server:
+            server.ehlo()
+            server.starttls()
+            server.ehlo()
+            server.login(user, pwd)
+            server.send_message(msg)
 
 @app.post("/api/access/request-code")
 async def request_access_code(body: AccessOtpRequest):
