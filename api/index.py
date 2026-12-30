@@ -1135,6 +1135,36 @@ async def transition_ir_stage(incident_id: str, body: StageTransitionRequest, ba
     background_tasks.add_task(_bg_learn_from_case, incident_id)
     return {"status": "Saved (syncing to Sentinel)", "ir_stage": body.target_stage, "human_verdict": h_verdict, "comment_id": comment_id}
 
+class ClosureBlockerAnswersRequest(BaseModel):
+    author: str = "Mohan Krishna"
+    qa_pairs: list[dict] = []  # [{"question": "...", "answer": "..."}]
+
+@app.post("/api/incidents/{incident_id}/closure-blockers")
+async def save_closure_blocker_answers(
+    incident_id: str,
+    body: ClosureBlockerAnswersRequest,
+    background_tasks: BackgroundTasks,
+):
+    await ensure_db()
+    valid = [p for p in body.qa_pairs if (p.get("answer") or "").strip()]
+    if not valid:
+        return {"saved": 0}
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    stmts = []
+    for p in valid:
+        cid = str(uuid.uuid4())
+        txt = f"[HITL Pre-Closure Blocker] Q: {p.get('question', '').strip()} | A: {p.get('answer', '').strip()}"
+        stmts.append((
+            "INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, sync_error, created_at) VALUES (?, ?, ?, ?, 0, NULL, ?)",
+            [cid, incident_id, body.author, txt, now_iso],
+        ))
+        background_tasks.add_task(_bg_sync_sentinel_comment, incident_id, cid, body.author, txt)
+
+    await turso_batch(stmts)
+    background_tasks.add_task(_bg_learn_from_case, incident_id)
+    return {"saved": len(valid)}
+
 # --- 8. AI Triage & RAG History ---
 async def _fetch_previous_occurrences(incident_id: str, title: str, severity: str = "Medium", description: str = "", entities: list[str] = None) -> dict:
     await ensure_db()
@@ -1200,6 +1230,13 @@ async def get_previous_occurrences(incident_id: str, body: PreviousOccurrencesRe
 class StructuredTriage(BaseModel):
     verdict: Literal["True Positive", "Benign Positive", "False Positive", "Needs Investigation"]
     confidence: Literal["High", "Medium", "Low"]
+    kill_chain_stage: str  # e.g., "Reconnaissance", "Delivery", "Exploitation", "Installation", "C2", "Actions on Objectives"
+    investigation_narrative: str  # Full paragraph: what was checked & correlated, evidence found following Cyber Kill Chain
+    missing_evidence_and_gaps: list[str]  # What is missing from logs, past trend, RAG, or LLM learning
+    auto_close_blocked: bool = True
+    auto_close_block_reasons: list[str]  # Why this case needs investigation / cannot be auto-closed
+    closure_blocker_questions: list[str]  # Detailed HITL questions to ask the analyst before closure
+    suggested_kql_trend_query: str  # KQL to check entity-pattern combinations over 14d
     previous_occurrences_trend: str
     summary: str
     mitre_tactics: list[str]
@@ -1220,35 +1257,67 @@ async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
     await ensure_db()
     if not gemini_client:
         raise HTTPException(status_code=500, detail="GEMINI_API_KEY missing")
-    prev = body.previous_occurrences or await _fetch_previous_occurrences(incident_id, body.title, body.severity, body.description, body.entities)
+
+    prev = body.previous_occurrences or await _fetch_previous_occurrences(
+        incident_id, body.title, body.severity, body.description, body.entities
+    )
+
     ip_ents = []
     for e in (body.entities or []):
         if ":" in e and e.split(":", 1)[0].strip().lower() == "ip":
             ip_ents.append(e.split(":", 1)[1].strip())
     if not ip_ents:
-        ent_rows = await turso_exec("SELECT value FROM incident_entities WHERE incident_id = ? AND kind = 'Ip'", [incident_id])
+        ent_rows = await turso_exec(
+            "SELECT value FROM incident_entities WHERE incident_id = ? AND kind = 'Ip'",
+            [incident_id],
+        )
         ip_ents = [r["value"] for r in ent_rows if r.get("value")]
 
+    unique_ips = list(dict.fromkeys(ip_ents))[:8]
+    testing_map = await _get_testing_ips(unique_ips) if unique_ips else {}
+
     ti_verdicts = []
-    for ip_val in list(dict.fromkeys(ip_ents))[:5]:
+    for ip_val in unique_ips[:5]:
         try:
             rep = await get_ip_reputation(ip_val, force=False, caller="Gemini")
             ti_verdicts.append(
                 f"{ip_val}: risk={rep.get('risk')}, abuse_score={rep.get('abuse_score')}%, "
-                f"vpn_proxy={rep.get('is_vpn_proxy')}, country={rep.get('country')}"
+                f"vpn_proxy={rep.get('is_vpn_proxy')}, country={rep.get('country')}, "
+                f"likely_testing={ip_val in testing_map}"
             )
         except Exception:
             pass
     ti_ctx = "\n".join(f"- {v}" for v in ti_verdicts) or "None"
+
+    ev_rows, note_rows = await turso_batch([
+        ("SELECT pattern_label, severity, explanation FROM evidence_timeline WHERE incident_id = ? LIMIT 15", [incident_id]),
+        ("SELECT author, note FROM work_notes WHERE incident_id = ? ORDER BY created_at DESC LIMIT 10", [incident_id]),
+    ])
+
     prompt = (
-        f"You are a Senior SOC Analyst. Triage '{body.title}' (Severity: {body.severity}).\n"
+        f"You are a Senior SOC Incident Responder applying the Cyber Kill Chain.\n"
+        f"Triage Incident: '{body.title}' (Severity: {body.severity})\n"
         f"Entities: {', '.join(body.entities) or 'None'}\n"
+        f"IP Reputation & Testing Flags:\n{ti_ctx}\n"
         f"Sandbox Hits: {prev.get('sandbox_detonations') or 'None'}\n"
-        f"Exact History: {prev.get('exact_entity_matches') or 'None'}\n"
-        f"RAG Similar: {prev.get('rag_similar_cases') or 'None'}\n"
-        f"Logs: {body.entity_logs[:8]}"
-        f"IP Reputation & TI Verdicts (use this directly in your verdict):\n{ti_ctx}\n"
+        f"Smart Mode Evidence Timeline: {ev_rows or 'None'}\n"
+        f"Work Notes: {note_rows or 'None'}\n"
+        f"Exact Entity History (Turso): {prev.get('exact_entity_matches') or 'None'}\n"
+        f"RAG Similar Closed Cases: {prev.get('rag_similar_cases') or 'None'}\n"
+        f"Raw Logs Provided: {body.entity_logs[:8] or 'None'}\n\n"
+        f"REQUIREMENTS:\n"
+        f"1. `kill_chain_stage`: Map the activity to the closest Cyber Kill Chain phase.\n"
+        f"2. `investigation_narrative`: Write one cohesive paragraph explaining exactly what was checked and correlated "
+        f"(entities, TI, sandbox, RAG, past history, evidence timeline, logs) and what evidence was found along the Cyber Kill Chain.\n"
+        f"3. `missing_evidence_and_gaps`: List concretely what is missing (e.g., no raw endpoint logs, no 4624/4625 correlation, "
+        f"no sandbox detonation, no RAG closed cases, unverified IP ownership).\n"
+        f"4. `auto_close_blocked`: Set true whenever any gap, conflicting signal, high severity, or unconfirmed testing IP exists.\n"
+        f"5. `auto_close_block_reasons`: Bullet reasons why this needs human investigation and cannot be auto-closed.\n"
+        f"6. `closure_blocker_questions`: Write 2–4 specific, detailed questions for the analyst to answer BEFORE closing "
+        f"(e.g., asking which exact IPs belong to authorized testing, whether any process/auth events followed on the host, etc.).\n"
+        f"7. `suggested_kql_trend_query`: Provide a Sentinel KQL query checking 14-day entity-pattern combinations for these IPs/hosts.\n"
     )
+
     structured_obj, err = None, ""
     for model_name in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-helium"):
         try:
@@ -1257,26 +1326,41 @@ async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
                     gemini_client.models.generate_content,
                     model=model_name,
                     contents=prompt,
-                    config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=StructuredTriage, temperature=0.1, max_output_tokens=1024),
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=StructuredTriage,
+                        temperature=0.1,
+                        max_output_tokens=1400,
+                    ),
                 ),
-                timeout=18.0,
+                timeout=22.0,
             )
             if ai_resp and ai_resp.text:
                 structured_obj = StructuredTriage.model_validate_json(ai_resp.text)
                 break
         except Exception as exc:
             err = str(exc)
+
     if not structured_obj:
         raise HTTPException(status_code=502, detail=f"Gemini triage failed: {err}")
 
     analysis_text = (
         f"**Verdict:** {structured_obj.verdict} ({structured_obj.confidence} Confidence)\n\n"
-        f"**Previous Occurrences & Trend:** {structured_obj.previous_occurrences_trend}\n\n"
+        f"**Cyber Kill Chain Phase:** {structured_obj.kill_chain_stage}\n\n"
+        f"**Investigation Narrative (Checked, Correlated & Found):** {structured_obj.investigation_narrative}\n\n"
+        f"**Missing Telemetry / Gaps (Why Auto-Closure Is {'Blocked' if structured_obj.auto_close_blocked else 'Clear'}):**\n"
+        + "\n".join(f"- {g}" for g in structured_obj.missing_evidence_and_gaps)
+        + "\n\n**Auto-Closure Blockers:**\n"
+        + "\n".join(f"- {r}" for r in structured_obj.auto_close_block_reasons)
+        + "\n\n**Pre-Closure Questions (HITL):**\n"
+        + "\n".join(f"- {q}" for q in structured_obj.closure_blocker_questions)
+        + f"\n\n**Previous Occurrences & Trend:** {structured_obj.previous_occurrences_trend}\n\n"
         f"**Summary:** {structured_obj.summary}\n\n"
         f"**MITRE ATT&CK:** {', '.join(structured_obj.mitre_tactics) or 'N/A'}\n\n"
-        f"**Containment Steps:**\n" + "\n".join(f"- {s}" for s in structured_obj.containment_steps) +
-        f"\n\n**KQL Hunt Query:**\n```kql\n{structured_obj.kql_hunt_query}\n```"
+        f"**Containment Steps:**\n" + "\n".join(f"- {s}" for s in structured_obj.containment_steps)
+        + f"\n\n**KQL Hunt Query:**\n```kql\n{structured_obj.kql_hunt_query}\n```"
     )
+
     await turso_batch([
         (
             "UPDATE ticket_state SET ai_analysis = ?, updated_at = ? WHERE incident_id = ?",
@@ -1287,9 +1371,44 @@ async def ai_investigate_incident(incident_id: str, body: AiInvestigateRequest):
             [structured_obj.verdict, json.dumps(structured_obj.mitre_tactics), incident_id],
         ),
     ])
-    return {"incident_id": incident_id, "ai_analysis": analysis_text, "structured_triage": structured_obj.model_dump()}
-
+    return {
+        "incident_id": incident_id,
+        "ai_analysis": analysis_text,
+        "structured_triage": structured_obj.model_dump(),
+    }
 # --- 9. Phase 2: Hunt & Investigate (Ask RAG, Saved Hunts, KQL Gen, Query Builder) ---
+
+class ClosureBlockerAnswersRequest(BaseModel):
+    author: str = "Mohan Krishna"
+    qa_pairs: list[dict] = []  # [{"question": "...", "answer": "..."}]
+
+@app.post("/api/incidents/{incident_id}/closure-blockers")
+async def save_closure_blocker_answers(
+    incident_id: str,
+    body: ClosureBlockerAnswersRequest,
+    background_tasks: BackgroundTasks,
+):
+    await ensure_db()
+    valid = [p for p in body.qa_pairs if (p.get("answer") or "").strip()]
+    if not valid:
+        return {"saved": 0}
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    stmts = []
+    for p in valid:
+        cid = str(uuid.uuid4())
+        txt = f"[HITL Pre-Closure Blocker] Q: {p.get('question', '').strip()} | A: {p.get('answer', '').strip()}"
+        stmts.append((
+            "INSERT INTO work_notes (id, incident_id, author, note, synced_to_sentinel, sync_error, created_at) VALUES (?, ?, ?, ?, 0, NULL, ?)",
+            [cid, incident_id, body.author, txt, now_iso],
+        ))
+        background_tasks.add_task(_bg_sync_sentinel_comment, incident_id, cid, body.author, txt)
+
+    await turso_batch(stmts)
+    # Re-embed the incident so future RAG & Ask AI lookups learn from these answers
+    background_tasks.add_task(_bg_learn_from_case, incident_id)
+    return {"saved": len(valid)}
+
 
 @app.post("/api/hunt/ask")
 async def ask_ai_rag(body: AskRagRequest):
@@ -2388,39 +2507,28 @@ async def get_tuning_and_action_advisor():
 @app.get("/api/intel/verdict-correlation")
 async def get_ai_human_correlation():
     await ensure_db()
-    # 1. Pull live Sentinel incidents to read their native closed classification
-    arm_token = await get_azure_token("https://management.azure.com/.default")
-    url = f"{SENTINEL_BASE}/incidents?api-version={SENTINEL_API_VER}&$orderby=properties/createdTimeUtc desc&$top=100"
-    async with httpx.AsyncClient(timeout=20) as client:
-        resp = await client.get(url, headers={"Authorization": f"Bearer {arm_token}"})
-        items = resp.json().get("value", []) if resp.status_code == 200 else []
-
-    # 2. Pull AI verdicts already saved in Turso
-    ir_rows = await turso_exec(
-        "SELECT incident_id, ticket_number, title, ai_verdict FROM ir_lifecycle WHERE ai_verdict IS NOT NULL"
+    rows = await turso_exec(
+        """
+        SELECT incident_id, ticket_number, title, ai_verdict, human_verdict
+        FROM ir_lifecycle
+        WHERE ai_verdict IS NOT NULL AND human_verdict IS NOT NULL
+        ORDER BY resolved_utc DESC, created_utc DESC
+        LIMIT 200
+        """
     )
-    ai_map = {r["incident_id"]: r for r in ir_rows}
 
-    class_map = {
-        "TruePositive": "True Positive",
-        "BenignPositive": "Benign Positive",
-        "FalsePositive": "False Positive",
-    }
-    labels = ["True Positive", "Benign Positive", "False Positive"]
-    matrix = {ai: {hu: 0 for hu in labels} for ai in labels}
+    labels = ["True Positive", "Benign Positive", "False Positive", "Needs Investigation"]
+    matrix = {ai: {hu: 0 for hu in labels[:3]} for ai in labels}
     agreed = 0
     compared = 0
     mismatches = []
 
-    for item in items:
-        inc_id = item["name"]
-        props = item.get("properties", {})
-        hu = class_map.get(props.get("classification"))
-        ai_row = ai_map.get(inc_id)
-        if not hu or not ai_row:
+    for r in rows:
+        ai = (r.get("ai_verdict") or "").strip()
+        hu = (r.get("human_verdict") or "").strip()
+        if not ai or not hu:
             continue
 
-        ai = ai_row["ai_verdict"]
         compared += 1
         if ai in matrix and hu in matrix[ai]:
             matrix[ai][hu] += 1
@@ -2428,8 +2536,8 @@ async def get_ai_human_correlation():
             agreed += 1
         else:
             mismatches.append({
-                "ticket_number": ai_row.get("ticket_number") or f"INC-{props.get('incidentNumber', 0):05d}",
-                "title": props.get("title") or ai_row.get("title") or "Untitled",
+                "ticket_number": r.get("ticket_number") or r["incident_id"][:8],
+                "title": r.get("title") or "Untitled",
                 "ai_verdict": ai,
                 "human_verdict": hu,
             })
@@ -2439,7 +2547,8 @@ async def get_ai_human_correlation():
         "agreed_count": agreed,
         "disagreed_count": compared - agreed,
         "agreement_pct": round((agreed / compared) * 100, 1) if compared else None,
-        "labels": labels,
+        "labels": labels[:3],
+        "ai_labels": labels,
         "matrix": matrix,
         "mismatches": mismatches[:10],
     }
@@ -2750,14 +2859,19 @@ async def get_incident_report_data(incident_id: str):
         "evidence_timeline": ev_rows,
     }
 
-_TEST_KEYWORDS = ("testing", "test alert", "part of test", "authorized test", "lab test", "pentest", "red team", "simulation")
+_TEST_KEYWORDS = (
+    "testing", "test alert", "part of test", "authorized test",
+    "lab test", "pentest", "red team", "simulation",
+)
+_IP_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 
 async def _get_testing_ips(ip_list: Optional[list[str]] = None) -> dict[str, dict]:
-    """Returns {ip: {'reason': ..., 'ticket': ...}} for IPs confirmed as testing in work_notes or closure verdicts."""
+    """Tags an IP as 'Likely Testing' ONLY if that exact IP is explicitly named in a testing note/closure."""
     await ensure_db()
     rows = await turso_exec(
         """
-        SELECT ie.value AS ip, ir.ticket_number, ir.human_verdict, ir.last_justification, wn.note
+        SELECT ie.incident_id, ie.value AS ip, ir.ticket_number, ir.human_verdict,
+               ir.last_justification, wn.note
         FROM incident_entities ie
         JOIN ir_lifecycle ir ON ie.incident_id = ir.incident_id
         LEFT JOIN work_notes wn ON ie.incident_id = wn.incident_id
@@ -2765,26 +2879,34 @@ async def _get_testing_ips(ip_list: Optional[list[str]] = None) -> dict[str, dic
           AND (
             lower(COALESCE(ir.last_justification, '')) LIKE '%test%'
             OR lower(COALESCE(wn.note, '')) LIKE '%test%'
-            OR lower(COALESCE(ir.human_verdict, '')) = 'benign positive'
           )
         ORDER BY ir.created_utc DESC
         LIMIT 200
         """
     )
+
     testing_map: dict[str, dict] = {}
     filter_set = {ip.strip() for ip in ip_list} if ip_list else None
+
     for r in rows:
         ip = str(r.get("ip") or "").strip()
         if not ip or (filter_set is not None and ip not in filter_set):
             continue
-        blob = f"{r.get('last_justification') or ''} {r.get('note') or ''}".lower()
-        if any(kw in blob for kw in _TEST_KEYWORDS):
-            if ip not in testing_map:
-                testing_map[ip] = {
-                    "label": "Likely Testing",
-                    "ticket": r.get("ticket_number") or "N/A",
-                    "reason": (r.get("last_justification") or r.get("note") or "Marked as testing")[:120],
-                }
+        blob = f"{r.get('last_justification') or ''} {r.get('note') or ''}"
+        if not any(kw in blob.lower() for kw in _TEST_KEYWORDS):
+            continue
+
+        # Only tag exact IP(s) named in the note
+        mentioned_ips = set(_IP_RE.findall(blob))
+        if mentioned_ips and ip not in mentioned_ips:
+            continue
+
+        if ip not in testing_map:
+            testing_map[ip] = {
+                "label": "Likely Testing",
+                "ticket": r.get("ticket_number") or "N/A",
+                "reason": (r.get("last_justification") or r.get("note") or "Marked as testing")[:120],
+            }
     return testing_map
 
 @app.get("/api/incidents/{incident_id}/relation-graph")

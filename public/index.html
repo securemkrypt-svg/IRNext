@@ -1219,6 +1219,7 @@ async function loadVerdictCorrelation() {
           : "Agreement: Pending closed cases";
 
         const labels = d.labels || ["True Positive", "Benign Positive", "False Positive"];
+        const aiLabels = d.ai_labels || labels;
         const m = d.matrix || {};
 
         document.getElementById("corr-matrix").innerHTML = `
@@ -1230,7 +1231,7 @@ async function loadVerdictCorrelation() {
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-800/60">
-              ${labels.map(ai => `
+              ${aiLabels.map(ai => `
                 <tr>
                   <td class="p-2 text-left text-cyan-300 font-semibold">${escapeHtml(ai.replace(" Positive", ""))}</td>
                   ${labels.map(hu => {
@@ -1309,37 +1310,112 @@ async function loadVerdictCorrelation() {
     }
 
     function parseMarkdownReportToStructured(md) {
-      if (!md) return null;
-      const vm = md.match(/\*\*Verdict:\*\*\s*([^\n(]+?)(?:\s*\(([^)]+)\s*Confidence\))?\s*(?:\n|$)/i);
-      const sm = md.match(/\*\*Summary:\*\*\s*([\s\S]*?)(?=\n\s*\*\*[A-Z]|$)/i);
-      if (!vm && !sm) return null;
-      const tm = md.match(/\*\*Previous Occurrences & Trend:\*\*\s*([\s\S]*?)(?=\n\s*\*\*[A-Z]|$)/i);
-      const mm = md.match(/\*\*MITRE ATT&CK:\*\*\s*([^\n]+)/i);
-      const km = md.match(/```(?:kql)?\s*([\s\S]*?)```/i);
-      return { verdict: vm ? vm[1].trim() : "Needs Investigation", confidence: vm && vm[2] ? vm[2].trim() : "Medium", summary: sm ? sm[1].trim() : md, trend: tm ? tm[1].trim() : "", tactics: mm ? mm[1].split(",").map(s => s.trim()) : [], kql: km ? km[1].trim() : "" };
-    }
+  if (!md) return null;
+  const vm = md.match(/\*\*Verdict:\*\*\s*([^\n(]+?)(?:\s*\(([^)]+)\s*Confidence\))?\s*(?:\n|$)/i);
+  const sm = md.match(/\*\*Summary:\*\*\s*([\s\S]*?)(?=\n\s*\*\*[A-Z]|$)/i);
+  if (!vm && !sm) return null;
 
+  const kc = md.match(/\*\*Cyber Kill Chain Phase:\*\*\s*([^\n]+)/i);
+  const nm = md.match(/\*\*Investigation Narrative[^*]*\*\*\s*([\s\S]*?)(?=\n\s*\*\*[A-Z]|$)/i);
+  const gm = md.match(/\*\*Missing Telemetry[^*]*\*\*\s*([\s\S]*?)(?=\n\s*\*\*[A-Z]|$)/i);
+  const bm = md.match(/\*\*Auto-Closure Blockers:\*\*\s*([\s\S]*?)(?=\n\s*\*\*[A-Z]|$)/i);
+  const qm = md.match(/\*\*Pre-Closure Questions[^*]*\*\*\s*([\s\S]*?)(?=\n\s*\*\*[A-Z]|$)/i);
+  const tm = md.match(/\*\*Previous Occurrences & Trend:\*\*\s*([\s\S]*?)(?=\n\s*\*\*[A-Z]|$)/i);
+  const mm = md.match(/\*\*MITRE ATT&CK:\*\*\s*([^\n]+)/i);
+  const cm = md.match(/\*\*Containment Steps:\*\*\s*([\s\S]*?)(?=\n\s*\*\*[A-Z]|$)/i);
+  const km = md.match(/```(?:kql)?\s*([\s\S]*?)```/i);
+
+  const toList = m => (m ? m[1].split("\n").map(l => l.replace(/^[-*\d.]+\s*/, "").trim()).filter(Boolean) : []);
+
+  return {
+    verdict: vm ? vm[1].trim() : "Needs Investigation",
+    confidence: vm && vm[2] ? vm[2].trim() : "Medium",
+    killChainStage: kc ? kc[1].trim() : "",
+    narrative: nm ? nm[1].trim() : "",
+    gaps: toList(gm),
+    blockers: toList(bm),
+    blockerQuestions: toList(qm),
+    summary: sm ? sm[1].trim() : md,
+    trend: tm ? tm[1].trim() : "",
+    tactics: mm ? mm[1].split(",").map(s => s.trim()).filter(Boolean) : [],
+    steps: toList(cm),
+    kql: km ? km[1].trim() : "",
+  };
+}
+
+    
     function renderAiCard(raw) {
-      const r = parseMarkdownReportToStructured(raw);
-      if (!r) return `<div class="text-xs text-slate-400">No AI triage report generated yet.</div>`;
-      return `
-        <div class="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5 text-xs">
-          <div class="flex items-center gap-2"><span class="px-2.5 py-0.5 rounded bg-rose-950 border border-rose-500/40 text-rose-300 font-bold">${escapeHtml(r.verdict)}</span><span class="text-slate-400">${escapeHtml(r.confidence)} Confidence</span></div>
-          <p class="text-slate-200 leading-relaxed">${escapeHtml(r.summary)}</p>
-          ${r.trend ? `<p class="text-amber-300/90 font-mono text-[11px]">Trend: ${escapeHtml(r.trend)}</p>` : ""}
-          ${r.kql ? `
-              <div class="relative group">
-                <button type="button" data-kql="${escapeHtml(r.kql)}" onclick="goHuntFromAlert(this.getAttribute('data-kql'))"
-                  class="absolute top-2 right-2 px-2.5 py-1 rounded bg-cyan-600 hover:bg-cyan-500 text-white text-[10px] font-mono font-semibold shadow">
-                  Go Hunt ↗
-                </button>
-                <pre class="p-3 pr-24 rounded-xl bg-black border border-slate-800 text-emerald-300 font-mono text-[11px] overflow-x-auto">${escapeHtml(r.kql)}</pre>
-              </div>` : ""}
-        </div>`;
-    }
+  const r = parseMarkdownReportToStructured(raw);
+  if (!r) {
+    return `<div class="text-xs text-slate-400">Click '✦ AI Triage' above to correlate logs, previous occurrences, and generate an IR report.</div>`;
+  }
+  const vBadge = r.verdict.toLowerCase().includes("true")
+    ? "bg-rose-950/80 border-rose-500/50 text-rose-300"
+    : r.verdict.toLowerCase().includes("benign")
+      ? "bg-amber-950/80 border-amber-500/50 text-amber-300"
+      : "bg-emerald-950/80 border-emerald-500/50 text-emerald-300";
 
-window.currentIncidentEntities = [];
-window.currentTrendProofs = [];
+  return `
+    <div class="space-y-3">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="px-2.5 py-0.5 rounded-full border text-xs font-bold ${vBadge}">${escapeHtml(r.verdict)}</span>
+        <span class="px-2.5 py-0.5 rounded-full bg-indigo-950/70 border border-indigo-500/40 text-indigo-300 text-xs font-semibold">${escapeHtml(r.confidence)} Confidence</span>
+        ${r.killChainStage ? `<span class="px-2.5 py-0.5 rounded-full bg-cyan-950/70 border border-cyan-500/40 text-cyan-300 text-xs font-mono">Kill Chain: ${escapeHtml(r.killChainStage)}</span>` : ""}
+      </div>
+
+      ${r.narrative ? `
+      <div class="p-3.5 rounded-xl bg-[#070b14] border border-cyan-500/30 space-y-1.5">
+        <div class="text-[10px] font-mono font-bold uppercase tracking-wider text-cyan-400">What Was Checked, Correlated &amp; Found (Cyber Kill Chain)</div>
+        <p class="text-xs text-slate-200 leading-relaxed">${escapeHtml(r.narrative)}</p>
+      </div>` : ""}
+
+      ${(r.gaps?.length || r.blockers?.length) ? `
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+        <div class="p-3.5 rounded-xl bg-[#070b14] border border-amber-500/30 space-y-1.5">
+          <div class="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-400">Missing from Logs / Trend / RAG / Learning</div>
+          <ul class="list-disc pl-4 space-y-1 text-xs text-slate-300">${(r.gaps || []).map(g => `<li>${escapeHtml(g)}</li>`).join("") || "<li>None noted.</li>"}</ul>
+        </div>
+        <div class="p-3.5 rounded-xl bg-[#070b14] border border-rose-500/35 space-y-1.5">
+          <div class="text-[10px] font-mono font-bold uppercase tracking-wider text-rose-400">Auto-Closure Blocked — Reasons</div>
+          <ul class="list-disc pl-4 space-y-1 text-xs text-rose-200/90">${(r.blockers || []).map(b => `<li>${escapeHtml(b)}</li>`).join("") || "<li>None noted.</li>"}</ul>
+        </div>
+      </div>` : ""}
+
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+        <div class="lg:col-span-2 p-3.5 rounded-xl bg-[#070b14] border border-slate-800/80 space-y-1.5">
+          <div class="text-[10px] font-mono font-bold uppercase tracking-wider text-cyan-400">Executive Summary</div>
+          <p class="text-xs text-slate-200 leading-relaxed">${escapeHtml(r.summary)}</p>
+        </div>
+        <div class="p-3.5 rounded-xl bg-[#070b14] border border-slate-800/80 space-y-1.5">
+          <div class="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-400">Previous Occurrences &amp; Trend</div>
+          <p class="text-xs text-slate-300 leading-relaxed">${escapeHtml(r.trend || "No prior trend noted.")}</p>
+        </div>
+      </div>
+
+      ${r.tactics.length ? `
+      <div class="p-3.5 rounded-xl bg-[#070b14] border border-slate-800/80 space-y-2">
+        <div class="text-[10px] font-mono font-bold uppercase tracking-wider text-indigo-400">MITRE ATT&amp;CK Tactics</div>
+        <div class="flex flex-wrap gap-1.5">${r.tactics.map(t => `<span class="px-2 py-0.5 rounded bg-indigo-950/70 border border-indigo-500/40 text-[11px] text-indigo-200 font-mono">${escapeHtml(t)}</span>`).join("")}</div>
+      </div>` : ""}
+
+      ${r.steps.length ? `
+      <div class="p-3.5 rounded-xl bg-[#070b14] border border-slate-800/80 space-y-2">
+        <div class="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-400">Containment &amp; Eradication Playbook</div>
+        <div class="space-y-1.5">${r.steps.map((s, idx) => `<div class="flex items-start gap-2 text-xs text-slate-200"><span class="w-4 h-4 shrink-0 rounded-full bg-emerald-950 border border-emerald-500/40 text-emerald-300 text-[10px] flex items-center justify-center font-mono mt-0.5">${idx + 1}</span><span>${escapeHtml(s)}</span></div>`).join("")}</div>
+      </div>` : ""}
+
+      ${r.kql ? `
+      <div class="relative group">
+        <button type="button" data-kql="${escapeHtml(r.kql)}" onclick="goHuntFromAlert(this.getAttribute('data-kql'))"
+          class="absolute top-2 right-2 px-2.5 py-1 rounded bg-cyan-600 hover:bg-cyan-500 text-white text-[10px] font-mono font-semibold shadow">
+          Go Hunt ↗
+        </button>
+        <pre class="p-3 pr-24 rounded-xl bg-black border border-slate-800 text-emerald-300 font-mono text-[11px] overflow-x-auto">${escapeHtml(r.kql)}</pre>
+      </div>` : ""}
+    </div>`;
+  }
+    window.currentIncidentEntities = [];
+    window.currentTrendProofs = [];
 
 function goHuntFromAlert(kqlText) {
   switchView("hunt-kql");
@@ -1686,6 +1762,26 @@ function renderAiCard(raw) {
       : "bg-emerald-950/80 border-emerald-500/50 text-emerald-300";
 
   return `
+    ${r.killChainStage ? `<span class="px-2.5 py-0.5 rounded-full bg-cyan-950/70 border border-cyan-500/40 text-cyan-300 text-xs font-mono">Kill Chain: ${escapeHtml(r.killChainStage)}</span>` : ""}
+
+    ${r.narrative ? `
+    <div class="p-3.5 rounded-xl bg-[#070b14] border border-cyan-500/30 space-y-1.5">
+      <div class="text-[10px] font-mono font-bold uppercase tracking-wider text-cyan-400">What Was Checked, Correlated &amp; Found (Cyber Kill Chain)</div>
+      <p class="text-xs text-slate-200 leading-relaxed">${escapeHtml(r.narrative)}</p>
+    </div>` : ""}
+
+    ${(r.gaps?.length || r.blockers?.length) ? `
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+      <div class="p-3.5 rounded-xl bg-[#070b14] border border-amber-500/30 space-y-1.5">
+        <div class="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-400">Missing from Logs / Trend / RAG / Learning</div>
+        <ul class="list-disc pl-4 space-y-1 text-xs text-slate-300">${(r.gaps || []).map(g => `<li>${escapeHtml(g)}</li>`).join("")}</ul>
+      </div>
+      <div class="p-3.5 rounded-xl bg-[#070b14] border border-rose-500/35 space-y-1.5">
+        <div class="text-[10px] font-mono font-bold uppercase tracking-wider text-rose-400">Auto-Closure Blocked — Reasons</div>
+        <ul class="list-disc pl-4 space-y-1 text-xs text-rose-200/90">${(r.blockers || []).map(b => `<li>${escapeHtml(b)}</li>`).join("")}</ul>
+      </div>
+    </div>` : ""}
+
     <div class="space-y-3">
       <div class="flex items-center gap-2">
         <span class="px-2.5 py-0.5 rounded-full border text-xs font-bold ${vBadge}">${escapeHtml(r.verdict)}</span>
@@ -2072,38 +2168,6 @@ function closeVerdictModal() {
   pendingCloseIncId = null;
 }
 
-async function submitClosureVerdict() {
-  if (!pendingCloseIncId) return;
-  const inc = incidentsCache.find(i => i.incident_id === pendingCloseIncId);
-  const classification = document.getElementById("cv-classification").value;
-  const classification_reason = document.getElementById("cv-reason").value;
-  const justification = document.getElementById("cv-comment").value.trim();
-  if (justification.length < 5) return showToast("Enter a conclusion comment (min 5 chars).", true);
-
-  try {
-    await safeJsonFetch(`/api/incidents/${pendingCloseIncId}/stage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        assignee: inc?.assigned_to || "Mohan Krishna",
-        target_stage: "Resolution",
-        justification,
-        classification,
-        classification_reason,
-        severity: inc?.severity || "Medium",
-        title: inc?.title,
-        ticket_number: inc?.ticket_number,
-        created_utc: inc?.created_time,
-      }),
-    });
-    if (inc) { inc.ir_stage = "Resolution"; inc.sentinel_status = "Closed"; }
-    closeVerdictModal();
-    selectIncident(pendingCloseIncId);
-    showToast("Incident closed! Verdict synced to Sentinel & IR Report saved to Turso.");
-    setTimeout(loadIncidents, 4000);
-  } catch (e) { showToast(e.message, true); }
-}
-
 async function promptStageTransition(incId, targetStage) {
   const inc = incidentsCache.find(i => i.incident_id === incId);
   if (!inc) return;
@@ -2111,9 +2175,44 @@ async function promptStageTransition(incId, targetStage) {
     pendingCloseIncId = incId;
     document.getElementById("cv-ticket-label").textContent = `${inc.ticket_number} — ${inc.title}`;
     document.getElementById("cv-comment").value = "";
+
+    // Populate HITL IP checkboxes
+    const ipEntities = (window.currentIncidentEntities || []).filter(e => e.kind === "Ip" && e.value);
+    const hitlBox = document.getElementById("cv-hitl-ips-box");
+    const hitlList = document.getElementById("cv-hitl-ips-list");
+    if (ipEntities.length > 0 && hitlBox && hitlList) {
+      hitlList.innerHTML = ipEntities.map(e => `
+        <label class="flex items-center gap-2 cursor-pointer">
+          <input type="checkbox" class="cv-test-ip accent-amber-400" value="${escapeHtml(e.value)}" />
+          <span>${escapeHtml(e.value)}</span>
+        </label>`).join("");
+      hitlBox.classList.remove("hidden");
+    } else if (hitlBox) {
+      hitlBox.classList.add("hidden");
+    }
+
+    // Populate Pre-Closure Blocker Questions from AI analysis
+    const parsedForClose = parseMarkdownReportToStructured(inc.ai_analysis || "");
+    const bqBox = document.getElementById("cv-blocker-qs-box");
+    const bqList = document.getElementById("cv-blocker-qs-list");
+    const bqs = parsedForClose?.blockerQuestions || [];
+    if (bqs.length && bqBox && bqList) {
+      bqList.innerHTML = bqs.map((q, idx) => `
+        <div class="space-y-1">
+          <div class="text-slate-200">${idx + 1}. ${escapeHtml(q)}</div>
+          <input type="text" data-bq="${escapeHtml(q)}"
+            placeholder="Your answer (saved to work notes & embeddings)..."
+            class="cv-bq-input w-full bg-[#070b14] border border-slate-700 rounded px-2.5 py-1 text-[11px] text-white outline-none focus:border-indigo-400" />
+        </div>`).join("");
+      bqBox.classList.remove("hidden");
+    } else if (bqBox) {
+      bqBox.classList.add("hidden");
+    }
+
     document.getElementById("close-verdict-modal").classList.remove("hidden");
     return;
   }
+
   const justification = prompt(`Enter justification to move ${inc.ticket_number} to ${targetStage} (min 5 chars):`);
   if (!justification || justification.trim().length < 5) return;
   try {
@@ -2133,6 +2232,55 @@ async function promptStageTransition(incId, targetStage) {
     inc.ir_stage = targetStage;
     selectIncident(incId);
     showToast(`Moved to ${targetStage}`);
+    setTimeout(loadIncidents, 4000);
+  } catch (e) { showToast(e.message, true); }
+}
+
+async function submitClosureVerdict() {
+  if (!pendingCloseIncId) return;
+  const inc = incidentsCache.find(i => i.incident_id === pendingCloseIncId);
+  const classification = document.getElementById("cv-classification").value;
+  const classification_reason = document.getElementById("cv-reason").value;
+  const justification = document.getElementById("cv-comment").value.trim();
+  if (justification.length < 5) return showToast("Enter a conclusion comment (min 5 chars).", true);
+
+  const confirmedTestIps = Array.from(document.querySelectorAll(".cv-test-ip:checked")).map(el => el.value);
+  const finalJustification = confirmedTestIps.length
+    ? `${justification} | [Confirmed Testing IPs: ${confirmedTestIps.join(", ")}]`
+    : justification;
+
+  const qaPairs = Array.from(document.querySelectorAll(".cv-bq-input"))
+    .map(el => ({ question: el.getAttribute("data-bq") || "", answer: el.value.trim() }))
+    .filter(p => p.answer);
+
+  try {
+    if (qaPairs.length) {
+      await safeJsonFetch(`/api/incidents/${pendingCloseIncId}/closure-blockers`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ author: inc?.assigned_to || "Mohan Krishna", qa_pairs: qaPairs }),
+      });
+    }
+
+    await safeJsonFetch(`/api/incidents/${pendingCloseIncId}/stage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        assignee: inc?.assigned_to || "Mohan Krishna",
+        target_stage: "Resolution",
+        justification: finalJustification,
+        classification,
+        classification_reason,
+        severity: inc?.severity || "Medium",
+        title: inc?.title,
+        ticket_number: inc?.ticket_number,
+        created_utc: inc?.created_time,
+      }),
+    });
+    if (inc) { inc.ir_stage = "Resolution"; inc.sentinel_status = "Closed"; }
+    closeVerdictModal();
+    selectIncident(pendingCloseIncId);
+    showToast("Incident closed! Verdict synced, blocker Q&A embedded & IR Report saved.");
     setTimeout(loadIncidents, 4000);
   } catch (e) { showToast(e.message, true); }
 }
@@ -4318,6 +4466,19 @@ async function loadEntity360() {
     <button type="button" onclick="attachSmartModeEvidence()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white">Save Evidence</button>
   </div>
   <div id="sm-table-container" class="flex-1 bg-[#0b1221] border border-slate-800 rounded-xl overflow-auto"></div>
+</div>
+<div id="cv-hitl-ips-box" class="hidden space-y-1.5 p-2.5 rounded-lg bg-amber-950/35 border border-amber-500/40">
+  <div class="text-[10px] font-mono uppercase text-amber-300 font-bold">
+    ? HITL Confirmation: Which IP(s) are part of testing?
+  </div>
+  <div id="cv-hitl-ips-list" class="space-y-1 text-[11px] font-mono text-slate-200"></div>
+</div>
+
+<div id="cv-blocker-qs-box" class="hidden space-y-2 p-2.5 rounded-lg bg-indigo-950/35 border border-indigo-500/40 max-h-48 overflow-y-auto">
+  <div class="text-[10px] font-mono uppercase text-indigo-300 font-bold">
+    Pre-Closure Blocker Questions (Saved to RAG Embeddings)
+  </div>
+  <div id="cv-blocker-qs-list" class="space-y-2 text-[11px]"></div>
 </div>
 
 <!-- CLOSURE HUMAN VERDICT MODAL -->
